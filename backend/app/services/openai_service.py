@@ -15,12 +15,12 @@ from app.api_logger import add_log
 
 logger = logging.getLogger(__name__)
 
-_openai_client: AsyncOpenAI = None
-
-def get_openai_client() -> AsyncOpenAI:
+def get_openai_client() -> Optional[AsyncOpenAI]:
     global _openai_client
     if _openai_client is None:
-        _openai_client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        key = os.getenv("OPENAI_API_KEY")
+        if key:
+            _openai_client = AsyncOpenAI(api_key=key)
     return _openai_client
 
 # Configuration

@@ -26,7 +26,6 @@ class RetrievalOrchestrator:
     def __init__(self, user_email: str):
         self.user_email = user_email
         self.sm = get_sm_client()
-        self.openai = get_openai_client()
         self.user_id: Optional[int] = None
 
     async def _ensure_user_id(self) -> Optional[int]:

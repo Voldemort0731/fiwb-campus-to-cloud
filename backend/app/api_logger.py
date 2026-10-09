@@ -42,5 +42,15 @@ def add_log(service: str, method: str, url: str, request_data: Any, response_dat
     API_LOGS.insert(0, log_entry)
     if len(API_LOGS) > 100:
         API_LOGS.pop()
-    
+
     _save_logs(API_LOGS)
+
+
+def get_recent_logs():
+    return _load_logs()
+
+
+def clear_logs():
+    global API_LOGS
+    API_LOGS = []
+    _save_logs([])

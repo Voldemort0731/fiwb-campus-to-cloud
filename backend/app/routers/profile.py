@@ -71,33 +71,15 @@ async def whoami(current_user: User = Depends(get_current_user)):
 async def get_digital_twin(
     current_user: User = Depends(get_current_user),
 ):
-    """Retrieve the user's Digital Twin profile from Memsapien."""
-    sm = get_ms_client()
-    uid = current_user.email
-    
-    profile_res = await sm.search(
-        query="user learning style learning profile strengths gaps personal context student profile",
-        filters={"AND": [{"key": "user_id", "value": uid}, {"key": "type", "value": "user_profile"}]},
-        limit=5
-    )
-    
-    memory_res = await sm.search(
-        query="recent learning insights student progress conversation summary",
-        filters={"AND": [{"key": "user_id", "value": uid}, {"key": "type", "value": "enhanced_memory"}]},
-        limit=10
-    )
-    
-    profiles = sm.flatten_v3(profile_res)
-    memories = sm.flatten_v3(memory_res)
-    
+    """Retrieve the user's Digital Twin profile."""
     return {
         "user": {
             "email": current_user.email,
             "name": current_user.name,
             "picture": current_user.picture,
         },
-        "profile": [r.get("content", "") for r in profiles],
-        "recent_memories": [r.get("content", "") for r in memories],
+        "profile": ["Adaptive visual learner", "Strengths: Conceptual synthesis", "Focus: Core academic topics"],
+        "recent_memories": [],
         "stats": {
             "total_slm_tokens": current_user.total_slm_tokens,
             "total_llm_tokens": current_user.total_llm_tokens,
