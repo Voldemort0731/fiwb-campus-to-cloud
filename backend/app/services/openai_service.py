@@ -10,6 +10,8 @@ from typing import AsyncGenerator, Optional, List, Dict
 import litellm
 from litellm import acompletion
 from openai import AsyncOpenAI
+import time
+from app.api_logger import add_log
 
 logger = logging.getLogger(__name__)
 
@@ -57,11 +59,16 @@ async def unified_completion(
         kwargs["response_format"] = {"type": "json_object"}
 
     try:
+        start_time = time.time()
         response = await acompletion(**kwargs)
+        latency = (time.time() - start_time) * 1000
         
         # Standardize output format
         text = response.choices[0].message.content
         usage = getattr(response, "usage", {})
+        
+        response_data = response.model_dump() if hasattr(response, "model_dump") else {"text": text, "usage": str(usage)}
+        add_log("LiteLLM", "POST", f"/{target_model}", kwargs, response_data, latency, 200)
         
         return {
             "text": text,
@@ -152,21 +159,39 @@ async def contextualize_query(query: str, history: list[dict]) -> str:
 async def stream_llm_response(messages: List[Dict]) -> AsyncGenerator[str, None]:
     """Universal streaming helper."""
     target_model = get_model_name(tier="flash")
-    
+
+    # Build a loggable summary of what's going into the LLM
+    system_content = next((m.get("content", "") for m in messages if m.get("role") == "system"), "")
+    user_content = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+    if isinstance(user_content, list):
+        user_content = " ".join(p.get("text", "") for p in user_content if p.get("type") == "text")
+
+    log_request = {
+        "model": target_model,
+        "system_prompt_preview": str(system_content)[:2000],
+        "user_message": str(user_content)[:500],
+        "total_messages": len(messages)
+    }
+
     try:
+        start_time = time.time()
         response = await acompletion(
             model=target_model,
             messages=messages,
             stream=True
         )
-        
+        latency = (time.time() - start_time) * 1000
+        add_log("LiteLLM", "POST", f"/{target_model} [STREAM]", log_request, "Streaming...", latency, 200)
+
         async for chunk in response:
             content = chunk.choices[0].delta.content
             if content:
                 yield content
     except Exception as e:
         logger.error(f"Streaming LLM Failed ({target_model}): {e}")
+        add_log("LiteLLM", "POST", f"/{target_model} [STREAM]", log_request, f"ERROR: {str(e)}", 0, 500)
         yield f"Error: {str(e)}"
+
 
 async def generate_chat_response_simple(messages: List[Dict]) -> str:
     """Non-streaming helper for quick tasks like quiz generation."""

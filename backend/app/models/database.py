@@ -4,7 +4,7 @@ SQLAlchemy models and async DB initialization
 import os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy import String, Text, Float, Integer, DateTime, ForeignKey, Boolean, LargeBinary
+from sqlalchemy import String, Text, Float, Integer, DateTime, ForeignKey, Boolean, LargeBinary, select
 from datetime import datetime, timezone
 from typing import Optional, List
 
@@ -222,7 +222,17 @@ async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(select(User).where(User.id == 1))
+        if not res.scalar_one_or_none():
+            user = User(id=1, email="student@fiwb.edu", name="Student", role="student")
+            session.add(user)
+            await session.commit()
+
 
 async def get_db():
     async with AsyncSessionLocal() as session:
-        yield session
+        try:
+            yield session
+        finally:
+            await session.close()

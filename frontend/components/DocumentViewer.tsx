@@ -55,20 +55,23 @@ export default function DocumentViewer() {
     try {
       console.log(`[DocumentViewer] Resolving ${mode} URL for material ${materialId}...`);
       
+      const activeCit = useViewerStore.getState().activeCitation;
+      const titleQuery = activeCit?.label ? `&title=${encodeURIComponent(activeCit.label)}` : "";
+      const textQuery = activeCit?.highlightText ? `&text=${encodeURIComponent(activeCit.highlightText)}` : "";
+
       // 1. Get signed token
       const resToken = await api.get(`/profile/proxy/drive/${materialId}/token`);
       const token = resToken?.data?.token;
       if (!token) throw new Error("Backend returned no access token.");
 
       // 2. For 'view' mode, we construct the direct binary URL manually
-      // since the endpoint returns binary content, not JSON.
       if (mode === "view") {
-        const viewUrl = `${BACKEND_URL}/profile/proxy/drive/${materialId}/view?token=${encodeURIComponent(token)}`;
+        const viewUrl = `${BACKEND_URL}/profile/proxy/drive/${materialId}/view?token=${encodeURIComponent(token)}${titleQuery}${textQuery}`;
         return { url: viewUrl, type: "local" };
       }
 
       // 3. Resolve 'preview' URL via proxy (returns JSON {url, material_id, type})
-      const resUrl = await api.get(`/profile/proxy/drive/${materialId}/preview?token=${encodeURIComponent(token)}`);
+      const resUrl = await api.get(`/profile/proxy/drive/${materialId}/preview?token=${encodeURIComponent(token)}${titleQuery}${textQuery}`);
       const data = resUrl?.data;
       
       if (data?.url) {
@@ -79,11 +82,6 @@ export default function DocumentViewer() {
       throw new Error("Backend did not return a valid URL.");
     } catch (e: any) {
       console.error("[DocumentViewer] Failed to resolve document URL:", e);
-      const msg = e.message || "Unknown retrieval error.";
-      // Catch syntax errors specifically as they imply binary vs json confusion
-      if (msg.includes("Unexpected token") || msg.includes("is not valid JSON")) {
-        console.error("[DocumentViewer] Detected binary data where JSON was expected. Corrupted material entry suspected.");
-      }
       return null;
     }
   }, []);
@@ -194,7 +192,7 @@ export default function DocumentViewer() {
       const viewResult = await fetchDocUrl(docId!, "view");
       pdfUrlRef.current = viewResult?.url || previewUrl;
 
-      if (urlType === "link") {
+      if (resolvedType === "link") {
         // Non-embeddable link (e.g. Google Classroom assignment) — open in new tab
         console.log("[DocumentViewer] Non-embeddable link, opening in new tab:", previewUrl);
         window.open(previewUrl, "_blank", "noopener,noreferrer");
@@ -202,30 +200,20 @@ export default function DocumentViewer() {
         return;
       }
 
-      // ── NEW: Handle Local Autonomous Viewing ──
-      if (resolvedType === "local" && iframeRef.current) {
+      // ── Handle Autonomous Local PDF Viewing ──
+      if (iframeRef.current) {
         setLoadingState("loading");
         iframeRef.current.onload = () => {
           if (!cancelled) setLoadingState("ready");
         };
-        const localViewerUrl = `/viewer/viewer.html?file=${encodeURIComponent(previewUrl)}#zoom=page-width`;
-        console.log("[DocumentViewer] Loading autonomous local viewer:", localViewerUrl.substring(0, 100));
+        const localViewerUrl = previewUrl.includes("/viewer/viewer.html")
+          ? previewUrl
+          : `/viewer/viewer.html?file=${encodeURIComponent(previewUrl)}#zoom=page-width`;
+        console.log("[DocumentViewer] Loading autonomous PDF viewer:", localViewerUrl.substring(0, 100));
         iframeRef.current.src = localViewerUrl;
-        return;
       }
 
-
-
-      // Drive file — embed in native Drive preview iframe (Default legacy behavior)
-      if (iframeRef.current) {
-        iframeRef.current.onload = () => {
-          if (!cancelled) setLoadingState("ready");
-        };
-        console.log("[DocumentViewer] Embedding Drive file in iframe:", previewUrl.substring(0, 60));
-        iframeRef.current.src = previewUrl;
-      }
-
-      // Safety timeout (Google Drive preview can be slow)
+      // Safety timeout
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
       timeoutRef.current = setTimeout(() => {
         if (!cancelled) setLoadingState("ready");
@@ -313,7 +301,7 @@ export default function DocumentViewer() {
       {/* ── Floating Premium Toolbar ── */}
       <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-1.5 p-1.5 rounded-2xl bg-white/40 backdrop-blur-xl border border-black/10 shadow-2xl transition-all hover:bg-white/60 group/toolbar">
         {/* Back button */}
-        {history.length > 0 && (
+        {history?.length > 0 && (
           <button
             onClick={() => goBack()}
             title="Back"

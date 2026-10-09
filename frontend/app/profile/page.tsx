@@ -1,11 +1,20 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { api } from "@/lib/api";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAuthStore } from "@/lib/auth-store";
-import { Trash2 } from "lucide-react";
+import { Trash2, Upload, FileText, Image, File, CheckCircle, XCircle, Loader2 } from "lucide-react";
+
+type UploadStatus = "idle" | "uploading" | "success" | "error";
+
+interface UploadState {
+  file: File;
+  status: UploadStatus;
+  error?: string;
+  id?: number;
+}
 
 interface DigitalTwin {
   user: { email: string; name: string; picture: string };
@@ -22,22 +31,25 @@ export default function ProfilePage() {
   const [activeTab, setActiveTab] = useState<"profile" | "courses" | "documents" | "uploads">("profile");
   const [threads, setThreads] = useState<any[]>([]);
 
-  const fetchMaterials = () => {
+  // Upload state
+  const [uploads, setUploads] = useState<UploadState[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const fetchMaterials = useCallback(() => {
     api.get("/profile/materials").then((res) => {
       if (Array.isArray(res.data)) setMaterials(res.data);
     }).catch(() => {});
-  };
+  }, []);
 
   useEffect(() => {
     api.get("/profile/digital-twin").then((res) => setTwin(res.data)).catch(() => {});
     api.get("/profile/courses").then((res) => {
-      if (Array.isArray(res.data)) {
-        setCourses(res.data);
-      }
+      if (Array.isArray(res.data)) setCourses(res.data);
     }).catch(() => {});
     api.get("/chat/threads").then((res) => setThreads(res.data)).catch(() => {});
     fetchMaterials();
-  }, []);
+  }, [fetchMaterials]);
 
   const handleDeleteMaterial = async (e: React.MouseEvent, matId: number) => {
     e.stopPropagation();
@@ -48,6 +60,82 @@ export default function ProfilePage() {
     } catch (err) {
       console.error("Delete failed", err);
     }
+  };
+
+  // ── Upload logic ─────────────────────────────────────────────────────────
+  const uploadFile = useCallback(async (file: File) => {
+    const key = `${file.name}-${Date.now()}`;
+    setUploads((prev) => [{ file, status: "uploading" as UploadStatus }, ...prev]);
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("auth-token") : null;
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
+      const res = await fetch(`${backendUrl}/integrations/upload`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      setUploads((prev) =>
+        prev.map((u, i) =>
+          i === 0 && u.file === file ? { ...u, status: "success" as UploadStatus, id: data.id } : u
+        )
+      );
+      fetchMaterials();
+    } catch (err: any) {
+      setUploads((prev) =>
+        prev.map((u, i) =>
+          i === 0 && u.file === file
+            ? { ...u, status: "error" as UploadStatus, error: err.message || "Upload failed" }
+            : u
+        )
+      );
+    }
+  }, [fetchMaterials]);
+
+  const handleFiles = useCallback(
+    (files: FileList | null) => {
+      if (!files) return;
+      Array.from(files).forEach(uploadFile);
+    },
+    [uploadFile]
+  );
+
+  const onDragOver = (e: React.DragEvent) => { e.preventDefault(); setIsDragging(true); };
+  const onDragLeave = (e: React.DragEvent) => { e.preventDefault(); setIsDragging(false); };
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    handleFiles(e.dataTransfer.files);
+  };
+
+  const getMimeEmoji = (mat: any) => {
+    if (mat.mime_type?.startsWith("image/")) return "🖼️";
+    const ext = (mat.title || "").split(".").pop()?.toLowerCase();
+    if (ext === "pdf") return "📕";
+    if (["doc", "docx"].includes(ext || "")) return "📝";
+    if (["ppt", "pptx"].includes(ext || "")) return "📊";
+    if (["txt", "md"].includes(ext || "")) return "📄";
+    return "📁";
+  };
+
+  const getFileEmoji = (filename: string) => {
+    const ext = filename.split(".").pop()?.toLowerCase();
+    if (["jpg", "jpeg", "png", "gif", "webp", "svg"].includes(ext || "")) return "🖼️";
+    if (ext === "pdf") return "📕";
+    if (["doc", "docx"].includes(ext || "")) return "📝";
+    if (["ppt", "pptx"].includes(ext || "")) return "📊";
+    if (["txt", "md"].includes(ext || "")) return "📄";
+    return "📁";
   };
 
   const openMaterial = async (mat: any) => {
@@ -235,23 +323,151 @@ export default function ProfilePage() {
           </div>
         )}
 
+
+
         {activeTab === "uploads" && (
           <div className="fade-in" style={{ maxWidth: 1000 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
-              {manualUploads.map((mat: any) => (
-                <div key={mat.id} className="glass hover-lift" onClick={() => openMaterial(mat)} style={{ padding: 20, borderRadius: 12, cursor: "pointer", position: "relative" }}>
-                   <button onClick={(e) => handleDeleteMaterial(e, mat.id)} style={{ position: "absolute", top: 12, right: 12, background: "rgba(239, 68, 68, 0.1)", border: "none", width: 28, height: 28, borderRadius: 6, color: "#ef4444", cursor: "pointer" }}>
-                    <Trash2 size={14} />
-                  </button>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
-                    <div style={{ width: 44, height: 44, borderRadius: 10, background: "rgba(139, 92, 246, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>📄</div>
+            {/* Hidden file input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="*/*"
+              style={{ display: "none" }}
+              onChange={(e) => handleFiles(e.target.files)}
+            />
+
+            {/* Drop zone */}
+            <div
+              onDragOver={onDragOver}
+              onDragLeave={onDragLeave}
+              onDrop={onDrop}
+              onClick={() => fileInputRef.current?.click()}
+              style={{
+                border: `2px dashed ${isDragging ? "var(--accent)" : "var(--border)"}`,
+                borderRadius: 16,
+                padding: "48px 32px",
+                textAlign: "center",
+                cursor: "pointer",
+                background: isDragging ? "rgba(139, 92, 246, 0.06)" : "var(--bg-secondary)",
+                transition: "all 0.2s",
+                marginBottom: 32,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 12,
+              }}
+            >
+              <div style={{
+                width: 64, height: 64, borderRadius: 16,
+                background: isDragging ? "rgba(139,92,246,0.2)" : "rgba(139,92,246,0.1)",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                transition: "all 0.2s",
+              }}>
+                <Upload size={28} color="var(--accent)" />
+              </div>
+              <div>
+                <p style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)", marginBottom: 4 }}>
+                  {isDragging ? "Drop files here" : "Upload Documents to Neural Memory"}
+                </p>
+                <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                  Drag & drop or <span style={{ color: "var(--accent)", fontWeight: 600 }}>click to browse</span>
+                </p>
+                <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
+                  Supports PDF, Word, PowerPoint, Images, Text — any file type
+                </p>
+              </div>
+            </div>
+
+            {/* In-progress upload rows */}
+            {uploads.length > 0 && (
+              <div style={{ marginBottom: 28, display: "flex", flexDirection: "column", gap: 10 }}>
+                <p style={{ fontSize: 11, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 4 }}>
+                  Upload Queue
+                </p>
+                {uploads.map((u, i) => (
+                  <div key={i} className="glass" style={{ padding: "12px 16px", borderRadius: 12, display: "flex", alignItems: "center", gap: 14 }}>
+                    <div style={{ fontSize: 22, flexShrink: 0 }}>{getFileEmoji(u.file.name)}</div>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mat.title}</div>
+                      <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {u.file.name}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                        {(u.file.size / 1024).toFixed(1)} KB
+                        {u.status === "error" && (
+                          <span style={{ color: "#ef4444", marginLeft: 8 }}>— {u.error}</span>
+                        )}
+                        {u.status === "success" && (
+                          <span style={{ color: "#22c55e", marginLeft: 8 }}>— Indexed in Neural Memory ✓</span>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ flexShrink: 0 }}>
+                      {u.status === "uploading" && (
+                        <Loader2 size={18} color="var(--accent)" style={{ animation: "spin 1s linear infinite" }} />
+                      )}
+                      {u.status === "success" && <CheckCircle size={18} color="#22c55e" />}
+                      {u.status === "error" && <XCircle size={18} color="#ef4444" />}
                     </div>
                   </div>
+                ))}
+              </div>
+            )}
+
+            {/* Existing uploads grid */}
+            {manualUploads.length > 0 && (
+              <>
+                <p style={{ fontSize: 11, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 12 }}>
+                  Your Uploads ({manualUploads.length})
+                </p>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
+                  {manualUploads.map((mat: any) => (
+                    <div
+                      key={mat.id}
+                      className="glass hover-lift"
+                      onClick={() => openMaterial(mat)}
+                      style={{ padding: 20, borderRadius: 12, cursor: "pointer", position: "relative" }}
+                    >
+                      <button
+                        onClick={(e) => handleDeleteMaterial(e, mat.id)}
+                        style={{
+                          position: "absolute", top: 12, right: 12,
+                          background: "rgba(239, 68, 68, 0.1)", border: "none",
+                          width: 28, height: 28, borderRadius: 6, color: "#ef4444",
+                          cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
+                        <div style={{
+                          width: 44, height: 44, borderRadius: 10,
+                          background: "rgba(139, 92, 246, 0.15)",
+                          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22,
+                        }}>
+                          {getMimeEmoji(mat)}
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {mat.title}
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <span className="tag tag-purple" style={{ fontSize: 9 }}>manual upload</span>
+                            {mat.indexed && <span className="tag tag-cyan" style={{ fontSize: 9 }}>✓ indexed</span>}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </>
+            )}
+
+            {manualUploads.length === 0 && uploads.length === 0 && (
+              <p style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 14, paddingTop: 8 }}>
+                No uploads yet — drop a file above to get started.
+              </p>
+            )}
           </div>
         )}
     </div>

@@ -212,8 +212,14 @@ Bridge Question: [Your Question?]
         # 5. INTEGRATE CONVERSATION HISTORY
         if history:
             for msg in history[-10:]:
+                content = msg.get("content")
+                if not content:  # skip None/empty messages that cause NoneType mapping errors
+                    continue
                 role = "user" if msg.get("role") == "user" else "assistant"
-                messages.append({"role": role, "content": msg.get("content")})
+                # Ensure content is always a string for the LLM
+                if not isinstance(content, str):
+                    content = str(content)
+                messages.append({"role": role, "content": content})
 
         # 6. ATTACH LATEST QUERY
         final_query_content = []

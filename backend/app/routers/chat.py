@@ -562,9 +562,9 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
                 history=history[:-1],
             )
 
-            # Strip out legacy chunks that lack a database material_id so the AI does not hallucinate fake citations
+            # Keep all chunks, even those lacking a database material_id (e.g. direct Supermemory uploads)
             raw_course_chunks = context.get("course_context", [])
-            course_chunks = [c for c in raw_course_chunks if c.get("metadata", {}).get("material_id")]
+            course_chunks = raw_course_chunks
             
             # ── Inject exact Viewer Context ─────────────────────────────────────
             if viewer_context and viewer_context.get("docId") and viewer_context.get("pageNumber"):
@@ -606,15 +606,11 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
             
             for idx, chunk in enumerate(course_chunks):
                 meta = chunk.get("metadata", {})
-                raw_mat_id = meta.get("material_id")
-                
-                # Broaden filter: accept any non-null material_id
-                if not raw_mat_id:
-                    continue
+                raw_mat_id = meta.get("material_id") or meta.get("documentId") or f"ext_{idx}"
                 
                 material_id_str = str(raw_mat_id)
                 passage_id = f"{material_id_str}:{idx}"
-                title = meta.get("title") or meta.get("file_name") or "Document"
+                title = meta.get("title") or meta.get("file_name") or "External Document"
                 
                 citation_obj = {
                     "docId": material_id_str,
@@ -707,11 +703,8 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
                             thread_rec.title = user_query_for_title[:60] + ("..." if len(user_query_for_title) > 60 else "")
                             thread_rec.updated_at = datetime.now(timezone.utc)
 
-                    # Start background memory tasks
-                    if ai_msg_id:
-                        asyncio.create_task(
-                            _synthesize_and_store(thread_id, ai_msg_id, user_query_for_title, state.full_response, current_user.email)
-                        )
+                    # Background tasks removed to simplify workflow and reduce API usage
+                    pass
             except Exception as db_err:
                 print(f"[Chat] CRITICAL DB ERROR: {db_err}")
                 logger.error(f"[Chat] CRITICAL: DB save failed: {db_err}")
@@ -721,8 +714,10 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
         except Exception as e:
+            import traceback
             print(f"[Chat] STREAM EXCEPTION: {e}")
-            logger.error(f"[Chat] Stream error: {e}")
+            traceback.print_exc()
+            logger.exception(f"[Chat] Stream error: {e}")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
         except asyncio.CancelledError:
             print("[Chat] CLIENT DISCONNECTED - Stream Cancelled")

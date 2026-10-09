@@ -223,6 +223,12 @@ html, body {
   vertical-align: text-bottom;
 }
 
+/* Spin animation for upload loader */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 /* Orb background (lighter for light mode) */
 .orb {
   position: fixed;

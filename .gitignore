@@ -1,11 +1,15 @@
 # Virtual environments
 backend/venv311/
 venv/
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env*.local
+.env
+.env.*
+!.env.example
+
+# API logs
+api_logs.json
+backend/api_logs.json
+*.jsonl
+backend/test_*.py
 
 # Virtual environments
 venv/
