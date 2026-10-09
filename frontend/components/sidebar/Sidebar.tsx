@@ -137,6 +137,8 @@ export default function Sidebar({ collapsed, setCollapsed }: { collapsed: boolea
         { href: "/profile", label: "Digital Twin" },
       ];
 
+
+
   const [threads, setThreads] = useState<Thread[]>([]);
   const [showProfile, setShowProfile] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");

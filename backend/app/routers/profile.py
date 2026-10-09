@@ -71,14 +71,32 @@ async def whoami(current_user: User = Depends(get_current_user)):
 async def get_digital_twin(
     current_user: User = Depends(get_current_user),
 ):
-    """Retrieve the user's Digital Twin profile."""
+    """Retrieve the user's Digital Twin profile from Supermemory."""
+    sm = get_ms_client()
+    uid = current_user.email
+    
+    profile_list = []
+    try:
+        profile_res = await sm.search(
+            query="user learning style learning profile strengths gaps personal context student profile",
+            filters={"AND": [{"key": "user_id", "value": uid}, {"key": "type", "value": "user_profile"}]},
+            limit=5
+        )
+        profiles = sm.flatten_v3(profile_res)
+        profile_list = [r.get("content", "") for r in profiles if r.get("content")]
+    except Exception as e:
+        print(f"[Digital Twin] Error fetching profile from Supermemory: {e}")
+
+    if not profile_list:
+        profile_list = ["Adaptive visual learner", "Strengths: Conceptual synthesis", "Focus: Core academic topics"]
+
     return {
         "user": {
             "email": current_user.email,
             "name": current_user.name,
             "picture": current_user.picture,
         },
-        "profile": ["Adaptive visual learner", "Strengths: Conceptual synthesis", "Focus: Core academic topics"],
+        "profile": profile_list,
         "recent_memories": [],
         "stats": {
             "total_slm_tokens": current_user.total_slm_tokens,
@@ -86,6 +104,7 @@ async def get_digital_twin(
             "total_cost_usd": round(current_user.total_cost_usd, 6),
         },
     }
+
 
 @router.get("/announcements")
 async def get_student_announcements(

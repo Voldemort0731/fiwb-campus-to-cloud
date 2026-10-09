@@ -31,16 +31,29 @@ export default function ChatHome() {
     formData.append("file", file);
 
     try {
-      await api.post("/integrations/upload", formData);
+      const token = typeof window !== "undefined" ? localStorage.getItem("auth-token") : null;
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
+      const res = await fetch(`${backendUrl}/integrations/upload`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errorMsg = await res.text();
+        throw new Error(errorMsg || `Upload failed with status ${res.status}`);
+      }
+
       alert(`Successfully uploaded "${file.name}"! You can find it in your Digital Twin under "Uploads".`);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Manual upload failed:", err);
-      alert("Failed to upload document. Please try again.");
+      alert(`Failed to upload document: ${err.message || "Please try again."}`);
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
 
   const triggerFileUpload = () => {
     fileInputRef.current?.click();
@@ -147,13 +160,7 @@ export default function ChatHome() {
             >
               Sync Drive
             </button>
-            <button 
-              onClick={() => alert("Google OAuth is currently disabled. Classroom Sync is not available in simple login mode.")} 
-              className="glass hover-lift" 
-              style={{ padding: "10px 18px", borderRadius: 999, border: "1px solid var(--border)", cursor: "pointer", color: "var(--text-primary)", fontSize: 14, display: "flex", alignItems: "center", gap: 8, boxShadow: "none" }}
-            >
-              Refresh Classroom
-            </button>
+
             
             <button 
               onClick={() => {
@@ -171,12 +178,14 @@ export default function ChatHome() {
             </button>
             
             <button 
-              onClick={() => alert("Manual Upload is currently disabled as it requires cloud storage integration which is tied to Google OAuth.")} 
+              onClick={triggerFileUpload} 
+              disabled={uploading}
               className="glass hover-lift" 
               style={{ padding: "10px 18px", borderRadius: 999, border: "1px solid var(--border)", cursor: "pointer", color: "var(--text-primary)", fontSize: 14, display: "flex", alignItems: "center", gap: 8, boxShadow: "none" }}
             >
-              Manual Upload
+              {uploading ? "Uploading..." : "Manual Upload"}
             </button>
+
           </div>
 
           {announcements.length > 0 && (

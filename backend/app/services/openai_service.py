@@ -142,6 +142,50 @@ Only return valid JSON."""
         logger.error(f"Mastery extraction failed: {e}")
         return []
 
+async def generate_updated_user_profile(conversation_history: List[Dict], past_profile_text: str) -> Optional[str]:
+    """
+    5-Message Profiling Framework:
+    Analyzes conversation history & previous Supermemory profile to identify learning style,
+    strengths, gaps, and personal context, highlighting what has changed vs remained the same.
+    """
+    system = """You are an expert Educational Data Scientist and Cognitive Profiler for the FIWB AI University.
+Your job is to analyze the student-chatbot interaction history along with the student's PAST profile from Supermemory, and produce an UPDATED, COMPREHENSIVE User Profile.
+
+Identify and detail:
+1. Learning Style & Cognitive Preferences (e.g., visual, conceptual, analytical, example-driven, Socratic)
+2. Conceptual Strengths & Demonstrated Competencies
+3. Knowledge Gaps, Misconceptions, & Areas Needing Scaffolding
+4. Personal Context & Communication Tone Preferences
+5. Profile Evolution: Explicitly highlight what has CHANGED and what REMAINS THE SAME compared to the past profile.
+
+Output a clean, well-structured, professional markdown profile document."""
+
+    history_str = "\n\n".join([
+        f"[{m.get('role', 'user').upper()}]: {m.get('content', '')}"
+        for m in conversation_history
+    ])
+
+    user_prompt = f"""PAST PROFILE SAVED IN SUPERMEMORY:
+{past_profile_text if past_profile_text and past_profile_text.strip() else 'No prior profile recorded.'}
+
+RECENT CONVERSATION HISTORY:
+{history_str}
+
+Analyze the changes, update the student's learning style, strengths, gaps, and user context, and return the UPDATED USER PROFILE markdown document."""
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user_prompt}
+    ]
+
+    try:
+        res = await unified_completion(messages, tier="flash")
+        return res["text"]
+    except Exception as e:
+        logger.error(f"User profile generation failed: {e}")
+        return None
+
+
 async def contextualize_query(query: str, history: list[dict]) -> str:
     """Rewrites conversational query into a standalone search query."""
     if not history: return query

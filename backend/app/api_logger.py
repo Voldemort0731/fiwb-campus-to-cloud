@@ -12,7 +12,8 @@ def _load_logs():
         return []
     try:
         with open(LOG_FILE, "r") as f:
-            return json.load(f)
+            logs = json.load(f)
+            return [l for l in logs if l.get("service", "").lower() != "fastapi"]
     except:
         return []
 
@@ -26,6 +27,9 @@ def _save_logs(logs):
 API_LOGS = _load_logs()
 
 def add_log(service: str, method: str, url: str, request_data: Any, response_data: Any, latency_ms: float, status_code: int = 200):
+    if service and service.lower() == "fastapi":
+        return
+
     global API_LOGS
     log_entry = {
         "timestamp": time.time(),
@@ -48,7 +52,6 @@ def add_log(service: str, method: str, url: str, request_data: Any, response_dat
 
 def get_recent_logs():
     return _load_logs()
-
 
 def clear_logs():
     global API_LOGS

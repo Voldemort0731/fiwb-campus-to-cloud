@@ -102,12 +102,20 @@ app.include_router(mindmap.router, tags=["mindmap"])
 app.include_router(professor.router)
 
 
+import time
+from app.api_logger import _load_logs, add_log, clear_logs
+
 @app.get("/health")
+
 async def health():
     return {"status": "ok", "service": "FIWB Backend"}
-
-from app.api_logger import _load_logs
 
 @app.get("/api/logs")
 async def get_logs():
     return {"logs": _load_logs()}
+
+@app.delete("/api/logs")
+async def delete_logs():
+    clear_logs()
+    return {"status": "cleared", "logs": []}
+
