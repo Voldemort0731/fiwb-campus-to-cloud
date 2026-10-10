@@ -932,6 +932,18 @@ async def _generate_chat_response(
                             thread_rec.title = user_query_for_title[:60] + ("..." if len(user_query_for_title) > 60 else "")
                             thread_rec.updated_at = datetime.now(timezone.utc)
 
+                # ── Ingest Dialogue Turn to Supermemory in Background ────────────
+                if ai_msg_id and state.full_response:
+                    asyncio.create_task(
+                        _synthesize_and_store(
+                            thread_id=thread_id,
+                            message_id=ai_msg_id,
+                            user_msg=query,
+                            ai_response=state.full_response,
+                            email=current_user.email,
+                        )
+                    )
+
             except Exception as db_err:
                 print(f"[Chat] CRITICAL DB ERROR: {db_err}")
                 logger.error(f"[Chat] CRITICAL: DB save failed: {db_err}")
