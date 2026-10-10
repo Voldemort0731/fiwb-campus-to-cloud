@@ -97,14 +97,15 @@ export default function DocumentViewer() {
         case "VIEWER_READY": {
           if (timeoutRef.current) clearTimeout(timeoutRef.current);
           setLoadingState("ready");
-          // Send the pending scroll command
-          if (pendingCitationRef.current && iframeRef.current?.contentWindow) {
+          const cit = pendingCitationRef.current || useViewerStore.getState().activeCitation;
+          if (cit && iframeRef.current?.contentWindow) {
+            lastScrolledPassageRef.current = cit.passageId;
             iframeRef.current.contentWindow.postMessage(
               {
                 type: "SCROLL_TO_PASSAGE",
-                passageId: pendingCitationRef.current.passageId,
-                pageNumber: pendingCitationRef.current.pageNumber,
-                highlightText: pendingCitationRef.current.highlightText,
+                passageId: cit.passageId,
+                pageNumber: cit.pageNumber || 1,
+                highlightText: cit.highlightText || "",
               },
               VIEWER_ORIGIN
             );
@@ -116,13 +117,12 @@ export default function DocumentViewer() {
           break;
         }
         case "PASSAGE_READY": {
-          // Passage is now highlighted and in view
           break;
         }
         case "VIEWER_ERROR": {
           if (code === "PASSAGE_NOT_FOUND") {
             console.warn("[DocumentViewer] Passage not found, falling back to page view.");
-            setLoadingState("ready"); // Stay ready so user can see the page
+            setLoadingState("ready");
             return;
           }
           const errMsg =
@@ -139,31 +139,34 @@ export default function DocumentViewer() {
     return () => window.removeEventListener("message", handleMessage);
   }, [setLoadingState, setPageNumber]);
 
-  // ── Unified Navigation Handler ──
-  // Sends the SCROLL_TO_PASSAGE command to the iframe when the doc is ready OR a new citation is clicked.
-  const lastScrolledTargetRef = useRef<string | null>(null);
+  // ── Passage Navigation Handler ──
+  // Sends the SCROLL_TO_PASSAGE command to the iframe when the doc is ready AND activePassageId changes.
+  const lastScrolledPassageRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (loadingState !== "ready" || !isOpen) return;
+    if (loadingState !== "ready" || !isOpen || !activePassageId) return;
 
-    const currentTarget = `${activePassageId || ""}:${pageNumber}`;
-    // Avoid redundant scrolls for the same passage and page unless changed
-    if (currentTarget === lastScrolledTargetRef.current) return;
-    lastScrolledTargetRef.current = currentTarget;
+    if (activePassageId === lastScrolledPassageRef.current) return;
+    lastScrolledPassageRef.current = activePassageId;
 
     if (iframeRef.current?.contentWindow) {
-      console.log(`[DocumentViewer] Unified scroll to: ${activePassageId} (Page ${pageNumber})`);
+      const state = useViewerStore.getState();
+      const cit = state.activeCitation;
+      const targetPage = cit?.pageNumber || pageNumber || 1;
+      const targetText = cit?.highlightText || "";
+
+      console.log(`[DocumentViewer] Scroll to passage: ${activePassageId} (Page ${targetPage})`);
       iframeRef.current.contentWindow.postMessage(
         {
           type: "SCROLL_TO_PASSAGE",
-          passageId: activePassageId || `p_${pageNumber}`,
-          pageNumber: pageNumber || 1,
-          highlightText: pendingCitationRef.current?.highlightText || "",
+          passageId: activePassageId,
+          pageNumber: targetPage,
+          highlightText: targetText,
         },
         VIEWER_ORIGIN
       );
     }
-  }, [activePassageId, pageNumber, loadingState, isOpen]);
+  }, [activePassageId, loadingState, isOpen]);
 
 
 
@@ -232,15 +235,11 @@ export default function DocumentViewer() {
 
   // ── Sync pendingCitationRef for VIEWER_READY handler ──
   useEffect(() => {
-    if (!isOpen || !activePassageId) return;
+    if (!isOpen) return;
     const state = useViewerStore.getState();
-    pendingCitationRef.current = {
-      docId: state.docId ?? "",
-      passageId: state.activePassageId ?? "",
-      pageNumber: state.pageNumber ?? 1,
-      highlightText: state.activeHighlightText ?? "", 
-      label: "",
-    };
+    if (state.activeCitation) {
+      pendingCitationRef.current = state.activeCitation;
+    }
   }, [activePassageId, isOpen]);
 
 
@@ -320,6 +319,10 @@ export default function DocumentViewer() {
               onClick={() => {
                 const prev = Math.max(1, (pageNumber || 1) - 1);
                 setPageNumber(prev);
+                iframeRef.current?.contentWindow?.postMessage(
+                  { type: "GO_TO_PAGE", pageNumber: prev },
+                  VIEWER_ORIGIN
+                );
               }}
               title="Previous Page"
               className="p-1 hover:bg-black/10 rounded-lg text-black/50 hover:text-black transition-all"
@@ -337,6 +340,10 @@ export default function DocumentViewer() {
               onClick={() => {
                 const next = (pageNumber || 1) + 1;
                 setPageNumber(next);
+                iframeRef.current?.contentWindow?.postMessage(
+                  { type: "GO_TO_PAGE", pageNumber: next },
+                  VIEWER_ORIGIN
+                );
               }}
               title="Next Page"
               className="p-1 hover:bg-black/10 rounded-lg text-black/50 hover:text-black transition-all"

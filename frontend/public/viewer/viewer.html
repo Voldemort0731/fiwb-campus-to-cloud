@@ -17,9 +17,8 @@
       padding: 24px 16px;
       display: flex;
       flex-direction: column;
-      align-items: center; /* Center the pages horizontally */
+      align-items: center;
       gap: 24px;
-      scroll-behavior: smooth;
     }
 
     .page-wrapper {
@@ -36,16 +35,6 @@
     .page-box {
       position: relative;
       flex-shrink: 0;
-      /* width and height set dynamically by JS */
-    }
-
-    .page-sentinel {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 1px;
-      pointer-events: none;
     }
 
     canvas {
@@ -73,10 +62,12 @@
     }
 
     mark[data-highlight="true"] {
-      background: rgba(250, 200, 50, 0.45);
+      background: rgba(250, 204, 21, 0.45);
       color: inherit;
       border-radius: 2px;
-      padding: 0 1px;
+      padding: 1px 2px;
+      outline: 2px solid rgba(234, 179, 8, 0.8);
+      outline-offset: 1px;
     }
 
     #error-banner {
@@ -144,7 +135,6 @@
   </div>
 
   <script type="module">
-    // ── PDF.js setup (local worker, no CDN) ─────────────────────────────
     import * as pdfjsLib from '/viewer/pdf.mjs';
     pdfjsLib.GlobalWorkerOptions.workerSrc = '/viewer/pdf.worker.min.mjs';
 
@@ -156,16 +146,14 @@
     let currentHighlightNodes = [];
     let pageIntersectionObserver = null;
     let pageVisibleTimeout = null;
-    let currentPage = null;
-    let currentZoomLevel = 1.0; // 1.0 = fit-to-width
+    let currentPage = 1;
+    let currentZoomLevel = 1.0;
 
-    // ── Utility: get file URL from query string ──────────────────────────
     function getFileUrl() {
       const params = new URLSearchParams(window.location.search);
       return params.get('file');
     }
 
-    // ── Reply to parent ──────────────────────────────────────────────────
     function postToParent(msg) {
       window.parent.postMessage(msg, PARENT_ORIGIN);
     }
@@ -176,50 +164,25 @@
       postToParent({ type: 'VIEWER_ERROR', code, message });
     }
 
-    // ── Highlight cleanup ────────────────────────────────────────────────
     function clearHighlights() {
       for (const node of currentHighlightNodes) {
         const parent = node.parentNode;
         if (parent) {
-          // Unwrap <mark> — restore original text nodes
           while (node.firstChild) parent.insertBefore(node.firstChild, node);
           parent.removeChild(node);
+          parent.normalize();
         }
       }
       currentHighlightNodes = [];
     }
 
-    function findFuzzyMatch(fullText, searchStr) {
-      if (!fullText || !searchStr) return null;
-      const clean = searchStr.replace(/[#*_`\n\r\t]/g, " ").replace(/\s+/g, " ").trim();
-      if (!clean) return null;
-
-      // 1. Exact case-insensitive substring
-      let idx = fullText.toLowerCase().indexOf(clean.toLowerCase());
-      if (idx !== -1) return { start: idx, length: clean.length };
-
-      // 2. Prefix substring (first 30-35 chars)
-      if (clean.length > 25) {
-        const sub = clean.slice(0, 30);
-        idx = fullText.toLowerCase().indexOf(sub.toLowerCase());
-        if (idx !== -1) return { start: idx, length: sub.length };
-      }
-
-      // 3. Multi-word phrase chunks (3 to 5 words)
-      const words = clean.split(/\s+/).filter(w => w.length > 3);
-      if (words.length >= 3) {
-        for (let i = 0; i <= words.length - 3; i++) {
-          const phrase = words.slice(i, i + 4).join(" ");
-          idx = fullText.toLowerCase().indexOf(phrase.toLowerCase());
-          if (idx !== -1) return { start: idx, length: phrase.length };
-        }
-      }
-      return null;
-    }
-
-    // ── Text search + highlight using TreeWalker ─────────────────────────
+    // ── Resilient Alphanumeric Highlighting ─────────────────────────────
     function highlightTextInContainer(textLayerDiv, searchText) {
       if (!searchText || !textLayerDiv) return false;
+
+      // Extract clean alphanumeric search tokens
+      const cleanSearch = searchText.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (cleanSearch.length < 4) return false;
 
       const walker = document.createTreeWalker(
         textLayerDiv,
@@ -227,34 +190,76 @@
         null
       );
 
-      // Collect all text nodes and their cumulative text
-      const nodes = [];
-      let fullText = '';
+      const charMap = [];
+      let fullAlpha = '';
       let node;
+
       while ((node = walker.nextNode())) {
-        nodes.push({ node, start: fullText.length, end: fullText.length + node.textContent.length });
-        fullText += node.textContent;
+        const text = node.textContent;
+        for (let i = 0; i < text.length; i++) {
+          const ch = text[i].toLowerCase();
+          if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+            fullAlpha += ch;
+            charMap.push({ node, offset: i });
+          }
+        }
       }
 
-      const match = findFuzzyMatch(fullText, searchText);
-      if (!match) return false;
+      if (!fullAlpha || charMap.length === 0) return false;
 
-      const idx = match.start;
-      const endIdx = match.start + match.length;
+      // Strategy: Exact full match -> 35 char prefix -> 20 char prefix -> 25 char windows
+      let matchIdx = fullAlpha.indexOf(cleanSearch);
+      let matchLen = cleanSearch.length;
 
-      // Find affected nodes
-      for (const entry of nodes) {
-        if (entry.end <= idx || entry.start >= endIdx) continue;
+      if (matchIdx === -1 && cleanSearch.length > 35) {
+        const sub = cleanSearch.slice(0, 35);
+        matchIdx = fullAlpha.indexOf(sub);
+        if (matchIdx !== -1) matchLen = 35;
+      }
 
-        const localStart = Math.max(0, idx - entry.start);
-        const localEnd = Math.min(entry.node.textContent.length, endIdx - entry.start);
+      if (matchIdx === -1 && cleanSearch.length > 20) {
+        const sub = cleanSearch.slice(0, 20);
+        matchIdx = fullAlpha.indexOf(sub);
+        if (matchIdx !== -1) matchLen = 20;
+      }
 
-        const parent = entry.node.parentNode;
+      if (matchIdx === -1) {
+        for (let start = 5; start + 25 <= cleanSearch.length; start += 12) {
+          const sub = cleanSearch.slice(start, start + 25);
+          matchIdx = fullAlpha.indexOf(sub);
+          if (matchIdx !== -1) {
+            matchLen = 25;
+            break;
+          }
+        }
+      }
+
+      if (matchIdx === -1) return false;
+
+      // Group matches by text node
+      const affectedNodes = new Map();
+      for (let i = matchIdx; i < matchIdx + matchLen; i++) {
+        const item = charMap[i];
+        if (!affectedNodes.has(item.node)) {
+          affectedNodes.set(item.node, { minOffset: item.offset, maxOffset: item.offset });
+        } else {
+          const bounds = affectedNodes.get(item.node);
+          bounds.minOffset = Math.min(bounds.minOffset, item.offset);
+          bounds.maxOffset = Math.max(bounds.maxOffset, item.offset);
+        }
+      }
+
+      for (const [textNode, bounds] of affectedNodes.entries()) {
+        const parent = textNode.parentNode;
         if (!parent) continue;
 
-        const before = entry.node.textContent.slice(0, localStart);
-        const matchText = entry.node.textContent.slice(localStart, localEnd);
-        const after = entry.node.textContent.slice(localEnd);
+        const originalText = textNode.textContent;
+        const sliceStart = bounds.minOffset;
+        const sliceEnd = bounds.maxOffset + 1;
+
+        const before = originalText.slice(0, sliceStart);
+        const matchText = originalText.slice(sliceStart, sliceEnd);
+        const after = originalText.slice(sliceEnd);
 
         const mark = document.createElement('mark');
         mark.setAttribute('data-highlight', 'true');
@@ -265,39 +270,32 @@
         if (before) frag.appendChild(document.createTextNode(before));
         frag.appendChild(mark);
         if (after) frag.appendChild(document.createTextNode(after));
-        parent.replaceChild(frag, entry.node);
+
+        parent.replaceChild(frag, textNode);
       }
 
       return currentHighlightNodes.length > 0;
     }
 
-    // ── Accurate smooth scrolling without transformed layout displacement ──
-    function scrollToElement(el, align = 'center') {
-      if (!el || !container) return;
-      const elRect = el.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      const offset = elRect.top - containerRect.top;
+    // ── Instant Direct Jumps (No laggy smooth scroll across pages) ────────
+    function jumpToHighlight(markNode, pageBox) {
+      if (!markNode || !pageBox || !container) return;
+      const pageTop = pageBox.offsetTop;
+      const pageRect = pageBox.getBoundingClientRect();
+      const markRect = markNode.getBoundingClientRect();
 
-      let targetScroll;
-      if (align === 'center') {
-        targetScroll = container.scrollTop + offset - (container.clientHeight / 2) + (elRect.height / 2);
-      } else {
-        targetScroll = container.scrollTop + offset - 24;
-      }
+      const markOffsetInPage = markRect.top - pageRect.top;
+      const targetScrollTop = pageTop + markOffsetInPage - (container.clientHeight / 2) + (markRect.height / 2);
 
-      container.scrollTo({
-        top: Math.max(0, Math.round(targetScroll)),
-        behavior: 'smooth'
-      });
+      container.scrollTop = Math.max(0, Math.round(targetScrollTop));
     }
 
-    function scrollToPage(pageNum) {
-      const pageBox = container.querySelector(`.page-box[data-page="${pageNum}"]`);
-      if (pageBox) {
-        scrollToElement(pageBox, 'top');
-      }
+    function jumpToPage(pageBox) {
+      if (!pageBox || !container) return;
+      container.scrollTop = Math.max(0, pageBox.offsetTop - 16);
     }
 
+    // ── Page Rendering ──────────────────────────────────────────────────
     const renderedPages = new Set();
     const renderingPages = new Set();
 
@@ -324,6 +322,9 @@
         const scaledHeight = viewport.height * currentZoomLevel;
         pageBox.style.width = scaledWidth + 'px';
         pageBox.style.height = scaledHeight + 'px';
+
+        wrapper.style.transform = `scale(${currentZoomLevel})`;
+        wrapper.style.transformOrigin = 'top left';
 
         const canvas = wrapper.querySelector('canvas');
         if (canvas && !canvas.dataset.rendered) {
@@ -356,7 +357,7 @@
       }
     }
 
-    // ── Page IntersectionObserver ──────────────────────────────────────────────────
+    // ── Page Observer (Visible page detector) ───────────────────────────
     function initPageObserver() {
       if (pageIntersectionObserver) pageIntersectionObserver.disconnect();
 
@@ -374,18 +375,17 @@
             pageVisibleTimeout = setTimeout(() => {
               currentPage = pg;
               postToParent({ type: 'PAGE_VISIBLE', pageNumber: pg });
-            }, 250);
+            }, 120);
           }
         }
-      }, { root: container, rootMargin: "400px 0px 400px 0px", threshold: 0 });
+      }, { root: container, rootMargin: "300px 0px 300px 0px", threshold: 0.1 });
 
-      // Observe page-boxes (they hold layout space, unlike absolute page-wrappers)
       container.querySelectorAll('.page-box').forEach(el => {
         pageIntersectionObserver.observe(el);
       });
     }
 
-    // ── Resizing Logic ───────────────────────────────────────────────────
+    // ── Zoom Logic ───────────────────────────────────────────────────────
     function getFitToWidthScale() {
       const containerWidth = container.clientWidth;
       const firstWrapper = document.querySelector('.page-wrapper');
@@ -402,16 +402,14 @@
         if (!wrapper) return;
         const originalWidth = parseFloat(wrapper.dataset.originalWidth);
         const originalHeight = parseFloat(wrapper.dataset.originalHeight);
-        if (!originalWidth) return;
+        if (!originalWidth || !originalHeight) return;
 
         const scaledWidth = originalWidth * scale;
         const scaledHeight = originalHeight * scale;
 
-        // Page-box holds the exact layout space (scaled dimensions)
         pageBox.style.width = scaledWidth + 'px';
         pageBox.style.height = scaledHeight + 'px';
 
-        // Wrapper is absolutely positioned, scales from top-left
         wrapper.style.transform = `scale(${scale})`;
         wrapper.style.transformOrigin = 'top left';
       });
@@ -422,13 +420,16 @@
       applyZoom(scale);
     }
 
+    let resizeTimer = null;
     const resizeObserver = new ResizeObserver(() => {
-      // Use requestAnimationFrame to ensure we resize after the browser has finished layout
-      requestAnimationFrame(() => updateLayoutToFitWidth());
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        updateLayoutToFitWidth();
+      }, 100);
     });
     resizeObserver.observe(container);
 
-    // ── Render PDF ────────────────────────────────────────────────────────
+    // ── PDF Loading ──────────────────────────────────────────────────────
     async function renderPdf(url) {
       container.innerHTML = '';
       const loadingOverlay = document.createElement('div');
@@ -444,21 +445,21 @@
         return;
       }
 
-      container.innerHTML = ''; // clear loading
+      container.innerHTML = '';
       const totalPages = pdfDoc.numPages;
 
-      // Read initial page from URL param: ?page=32 or default to 1
       const params = new URLSearchParams(window.location.search);
       let targetPage = parseInt(params.get('page') || '1', 10);
       if (isNaN(targetPage) || targetPage < 1 || targetPage > totalPages) {
         targetPage = 1;
       }
+      currentPage = targetPage;
 
-      // Fetch page 1 to get baseline aspect ratio
+      // Baseline aspect ratio from page 1
       const firstPage = await pdfDoc.getPage(1);
       const defaultViewport = firstPage.getViewport({ scale: 2.0 });
 
-      // Build all pageBox skeletons immediately so the full document height exists in DOM
+      // Build all page skeletons
       for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
         const pageBox = document.createElement('div');
         pageBox.className = 'page-box';
@@ -493,44 +494,47 @@
       updateLayoutToFitWidth();
       initPageObserver();
 
-      // Render target page immediately
+      // Render target page immediately and jump directly
       await renderPage(targetPage);
-      if (targetPage > 1 && targetPage <= totalPages) {
-        scrollToPage(targetPage);
+      const targetBox = container.querySelector(`.page-box[data-page="${targetPage}"]`);
+      if (targetBox && targetPage > 1) {
+        jumpToPage(targetBox);
       }
 
       postToParent({ type: 'VIEWER_READY', totalPages, initialPage: targetPage });
 
-      // Render adjacent pages in background
+      // Preload adjacent
       if (targetPage > 1) renderPage(targetPage - 1);
       if (targetPage < totalPages) renderPage(targetPage + 1);
     }
 
-    // ── Scroll to passage after doc loads ────────────────────────────────
+    // ── Scroll Directly to Passage ───────────────────────────────────────
     async function scrollToPassage(passageId, pageNumber, highlightText) {
       clearHighlights();
       let pNum = parseInt(pageNumber, 10) || 1;
+      if (pNum < 1 || pNum > (pdfDoc?.numPages || 1)) pNum = 1;
+
       await renderPage(pNum);
+      const targetPageBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
 
       let found = false;
-      const targetPageBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
-      if (targetPageBox) {
+      if (targetPageBox && highlightText) {
         const textLayer = targetPageBox.querySelector('.textLayer');
-        if (textLayer && highlightText) {
+        if (textLayer) {
           found = highlightTextInContainer(textLayer, highlightText);
         }
       }
 
-      // If highlight not found on pNum and highlightText is provided, scan other pages (e.g. for older citations)
+      // If not on pNum, check at most immediate neighbors (+1, -1)
       if (!found && highlightText && pdfDoc) {
-        for (let checkPage = 1; checkPage <= pdfDoc.numPages; checkPage++) {
-          if (checkPage === pNum) continue;
-          await renderPage(checkPage);
-          const pb = container.querySelector(`.page-box[data-page="${checkPage}"]`);
-          if (pb) {
-            const tl = pb.querySelector('.textLayer');
+        const candidatePages = [pNum + 1, pNum - 1].filter(p => p >= 1 && p <= pdfDoc.numPages);
+        for (const candPage of candidatePages) {
+          await renderPage(candPage);
+          const candBox = container.querySelector(`.page-box[data-page="${candPage}"]`);
+          if (candBox) {
+            const tl = candBox.querySelector('.textLayer');
             if (tl && highlightTextInContainer(tl, highlightText)) {
-              pNum = checkPage;
+              pNum = candPage;
               found = true;
               break;
             }
@@ -538,27 +542,39 @@
         }
       }
 
-      if (found && currentHighlightNodes.length > 0) {
-        setTimeout(() => {
-          scrollToElement(currentHighlightNodes[0], 'center');
-          postToParent({ type: 'PASSAGE_READY', passageId, pageNumber: pNum });
-          postToParent({ type: 'PAGE_VISIBLE', pageNumber: pNum });
-        }, 80);
-      } else {
-        scrollToPage(pNum);
-        postToParent({ type: 'PASSAGE_READY', passageId, pageNumber: pNum });
-        postToParent({ type: 'PAGE_VISIBLE', pageNumber: pNum });
+      const finalBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
+      if (found && currentHighlightNodes.length > 0 && finalBox) {
+        requestAnimationFrame(() => {
+          jumpToHighlight(currentHighlightNodes[0], finalBox);
+        });
+      } else if (finalBox) {
+        jumpToPage(finalBox);
       }
+
+      currentPage = pNum;
+      postToParent({ type: 'PASSAGE_READY', passageId, pageNumber: pNum });
+      postToParent({ type: 'PAGE_VISIBLE', pageNumber: pNum });
     }
 
-    // ── postMessage listener ──────────────────────────────────────────────
-    window.addEventListener('message', (event) => {
+    // ── postMessage listener ─────────────────────────────────────────────
+    window.addEventListener('message', async (event) => {
       if (event.origin !== PARENT_ORIGIN) return;
       const { type, passageId, pageNumber, highlightText, zoomType } = event.data ?? {};
       switch (type) {
         case 'SCROLL_TO_PASSAGE':
           scrollToPassage(passageId, pageNumber, highlightText);
           break;
+        case 'GO_TO_PAGE': {
+          const pg = parseInt(pageNumber, 10);
+          if (pg >= 1 && pg <= (pdfDoc?.numPages || 1)) {
+            await renderPage(pg);
+            const box = container.querySelector(`.page-box[data-page="${pg}"]`);
+            if (box) jumpToPage(box);
+            currentPage = pg;
+            postToParent({ type: 'PAGE_VISIBLE', pageNumber: pg });
+          }
+          break;
+        }
         case 'CLEAR_HIGHLIGHT':
           clearHighlights();
           break;
@@ -579,14 +595,13 @@
       }
     });
 
-    // ── Init ──────────────────────────────────────────────────────────────
+    // ── Init ─────────────────────────────────────────────────────────────
     const fileUrl = getFileUrl();
     if (fileUrl) {
       renderPdf(decodeURIComponent(fileUrl));
     } else {
       showError('DOC_LOAD_FAILED', 'No document URL provided.');
     }
-
   </script>
 </body>
 </html>
