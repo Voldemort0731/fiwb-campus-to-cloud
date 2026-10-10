@@ -152,14 +152,35 @@ export default function ChatHome() {
             </div>
           </div>
 
-          <div style={{ display: "flex", justifyContent: "center", gap: 12, marginTop: 28, flexWrap: "wrap" }}>
-            <button 
-              onClick={() => alert("Google OAuth is currently disabled. Drive Sync is not available in simple login mode.")} 
-              className="glass hover-lift" 
-              style={{ padding: "10px 18px", borderRadius: 999, border: "1px solid var(--border)", cursor: "pointer", color: "var(--text-primary)", fontSize: 14, display: "flex", alignItems: "center", gap: 8, boxShadow: "none" }}
-            >
-              Sync Drive
-            </button>
+            <GoogleDrivePicker
+              onFilesSelected={async (fileIds) => {
+                setSyncingDrive(true);
+                try {
+                  const res = await api.post("/integrations/drive/sync", { file_ids: fileIds });
+                  alert(res.data?.message || `Successfully synced ${fileIds.length} files from Google Drive!`);
+                } catch (e: any) {
+                  alert(e.response?.data?.detail || "Google Drive sync failed.");
+                } finally {
+                  setSyncingDrive(false);
+                }
+              }}
+              triggerElement={(openPicker) => (
+                <button 
+                  onClick={openPicker} 
+                  disabled={syncingDrive}
+                  className="glass hover-lift" 
+                  style={{ padding: "10px 18px", borderRadius: 999, border: "1px solid var(--border)", cursor: "pointer", color: "var(--text-primary)", fontSize: 14, display: "flex", alignItems: "center", gap: 8, boxShadow: "none" }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                    <path d="M7.7 2L1.5 12.8L4.6 18.2L10.8 7.4L7.7 2Z" fill="#0066DA"/>
+                    <path d="M14.6 2H7.7L10.8 7.4H23.9L20.8 2H14.6Z" fill="#00AC47"/>
+                    <path d="M20.8 2L14.6 12.8L17.7 18.2L23.9 7.4L20.8 2Z" fill="#EA4335"/>
+                    <path d="M4.6 18.2L7.7 23.6H17.7L14.6 18.2H4.6Z" fill="#FFBA00"/>
+                  </svg>
+                  {syncingDrive ? "Syncing Drive..." : "Sync Drive"}
+                </button>
+              )}
+            />
 
             
             <button 

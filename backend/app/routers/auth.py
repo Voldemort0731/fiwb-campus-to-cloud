@@ -8,16 +8,92 @@ from typing import Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.models.database import get_db, User
+import logging
 from app.services.google_auth import get_auth_url, exchange_code, get_user_info, standardize_email
 from app.utils.auth import create_token
 from app.utils.dependencies import get_current_user
 from pydantic import BaseModel
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+class GoogleLoginRequest(BaseModel):
+    code: str
+
+@router.post("/google")
+async def google_login(
+    request: GoogleLoginRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Exchange Google OAuth authorization code for tokens, save/update user, and issue app JWT."""
+    try:
+        tokens = exchange_code(request.code)
+    except Exception as e:
+        logger.error(f"[Auth] Code exchange error: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to authenticate with Google: {str(e)}")
+
+    access_token = tokens["access_token"]
+    refresh_token = tokens.get("refresh_token")
+    expiry = tokens.get("expiry")
+
+    try:
+        user_info = get_user_info(access_token)
+    except Exception as e:
+        logger.error(f"[Auth] Failed to fetch Google userinfo: {e}")
+        raise HTTPException(status_code=400, detail="Failed to fetch user profile from Google")
+
+    raw_email = user_info.get("email")
+    if not raw_email:
+        raise HTTPException(status_code=400, detail="No email associated with Google account")
+
+    email = standardize_email(raw_email)
+    name = user_info.get("name") or email.split("@")[0].capitalize()
+    picture = user_info.get("picture")
+
+    # Fetch existing or create user
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalar_one_or_none()
+
+    if not user:
+        user = User(
+            email=email,
+            name=name,
+            picture=picture,
+            google_access_token=access_token,
+            google_refresh_token=refresh_token,
+            google_token_expiry=expiry,
+            role="student",
+            role_finalized=True
+        )
+        db.add(user)
+    else:
+        user.name = name or user.name
+        user.picture = picture or user.picture
+        user.google_access_token = access_token
+        if refresh_token:
+            user.google_refresh_token = refresh_token
+        if expiry:
+            user.google_token_expiry = expiry
+
+    await db.commit()
+    await db.refresh(user)
+
+    app_token = create_token(user.id, user.email)
+    return {
+        "token": app_token,
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "picture": user.picture,
+            "role": user.role,
+            "role_finalized": user.role_finalized
+        }
+    }
 
 @router.post("/login")
 async def login(
@@ -68,7 +144,11 @@ async def login(
 
 @router.get("/config")
 async def get_auth_config():
-    return {"method": "simple"}
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+    return {
+        "method": "both",
+        "clientId": client_id
+    }
 
 
 @router.get("/me")
