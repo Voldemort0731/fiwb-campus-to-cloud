@@ -9,7 +9,7 @@ from openai import AsyncOpenAI
 import os
 from sqlalchemy import select
 from app.models.database import AsyncSessionLocal, User
-from app.intelligence.ms_client import get_sm_client
+from app.intelligence.ms_client import get_sm_client, _sanitize_namespace
 from app.services.openai_service import contextualize_query, get_openai_client
 
 logger = logging.getLogger("uvicorn.error")
@@ -29,7 +29,7 @@ class RetrievalOrchestrator:
         self.user_id: Optional[int] = None
 
     async def _ensure_user_id(self) -> Optional[int]:
-        """Fetch the numeric user ID for containerTag isolation."""
+        """Fetch the numeric DB user ID for local material grounding."""
         if self.user_id:
             return self.user_id
 
@@ -59,11 +59,7 @@ class RetrievalOrchestrator:
         return {"results": merged}
 
     async def _get_container_tags(self) -> List[str]:
-        """Return the single unified container tag for this user: user_{id}."""
-        uid = await self._ensure_user_id()
-        if uid:
-            return [f"user_{uid}"]
-        # Fallback: if no DB user id, use email (should not happen in practice)
+        """Return the single user-isolated Supermemory tag: the logged-in email."""
         if self.user_email:
             return [self.user_email]
         return []
@@ -72,8 +68,8 @@ class RetrievalOrchestrator:
         self, query: str, query_type: str = "academic_question", history: List[Dict] = None
     ) -> Dict:
         """
-        Searches Supermemory with multi-container scoping (user_{id}, enrolled course_{id}, user_email)
-        and provides local grounding for user uploads. Strictly 1 Supermemory search call.
+        Searches Supermemory only in the logged-in user's email container tag and
+        provides local grounding for user uploads. Strictly 1 Supermemory search call.
         """
         import re
         from app.models.database import Material
@@ -82,10 +78,14 @@ class RetrievalOrchestrator:
         search_query = query.strip()
         tags = await self._get_container_tags()
 
-        logger.info(f"[Retrieval] Searching SM for: '{search_query}' with containerTags: {tags}")
+        logger.info(f"[Retrieval] Searching SM namespace '{_sanitize_namespace(self.user_email)}' for: '{search_query}'")
 
-        # 1 Supermemory call ONLY
-        res = await self.sm.search(query=search_query, limit=10, user_id=uid, container_tags=tags)
+        # V5: search scoped to user's email namespace
+        res = await self.sm.search(
+            query=search_query,
+            user_email=self.user_email,
+            limit=10,
+        )
 
         flatten = self.sm.flatten_sm
         chunks = flatten(res)

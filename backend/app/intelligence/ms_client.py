@@ -1,103 +1,91 @@
 """
-Memsapien V3 client - ported from fiwb-mvp reference architecture.
-Handles all add/search/delete operations with proper retry logic.
+Supermemory V5 client.
+- Namespace = user email -> strict per-user data isolation
+- Add:    POST /ns/{namespace}/document
+- Search: POST /ns/{namespace}/search  (hybrid mode by default)
+- Profile: POST /ns/{namespace}/profile
 """
 import httpx
-import json
-import asyncio
-import random
+import re
 import logging
 import os
-from typing import Optional, List, Dict, Any
-from dotenv import load_dotenv
 import time
+from typing import Optional, List
+from dotenv import load_dotenv
 from app.api_logger import add_log
 
-# Ensure .env is loaded before module-level constants are initialized
 load_dotenv()
 
 logger = logging.getLogger("uvicorn.error")
 
-def get_supermemory_api_key():
-    return os.getenv("SUPERMEMORY_API_KEY")
 
-def get_supermemory_url():
-    return os.getenv("SUPERMEMORY_URL", "https://api.supermemory.ai")
+def get_supermemory_api_key() -> str:
+    return os.getenv("SUPERMEMORY_API_KEY", "")
+
+
+def get_supermemory_base_url() -> str:
+    return os.getenv("SUPERMEMORY_URL", "https://api.supermemory.ai").rstrip("/")
+
+
+def _sanitize_namespace(email: str) -> str:
+    """Convert an email to a valid v5 namespace: student@fiwb.edu -> student_fiwb_edu"""
+    if not email:
+        return "default"
+    return re.sub(r"[^a-zA-Z0-9\-_]", "_", email)
 
 
 def clean_pdf_math_text(text: str) -> str:
-    """Converts PDF math font artifact characters (0xd434-0xd467) to standard letters (f(t), F(s), etc.)"""
     if not text:
         return text
     chars = []
     for c in text:
         code = ord(c)
-        if 0xd434 <= code <= 0xd44d:
-            chars.append(chr(ord('A') + (code - 0xd434)))
-        elif 0xd44e <= code <= 0xd467:
-            chars.append(chr(ord('a') + (code - 0xd44e)))
+        if 0xD434 <= code <= 0xD44D:
+            chars.append(chr(ord("A") + (code - 0xD434)))
+        elif 0xD44E <= code <= 0xD467:
+            chars.append(chr(ord("a") + (code - 0xD44E)))
         else:
             chars.append(c)
-    return ''.join(chars)
+    return "".join(chars)
 
 
 class SupermemoryClient:
-    """
-    Supermemory API client.
-    Creates its own dedicated httpx client with correct auth headers.
-    """
+    """Supermemory V5 API client. Every call scoped to user email namespace."""
 
     def __init__(self):
-        self.base_url = get_supermemory_url().rstrip("/")
-        api_key = get_supermemory_api_key()
-        self._headers = {
-            "User-Agent": "FIWB-AI/1.0",
-            "Content-Type": "application/json",
-            "X-Organisation-Id": "brown-evening-spring-black-tqht",
-            "Organization-ID": "brown-evening-spring-black-tqht"
-        }
-        if api_key:
-            self._headers["Authorization"] = f"Bearer {api_key}"
-
-        self.client = httpx.AsyncClient(
-            headers=self._headers,
+        self.base_url = get_supermemory_base_url()
+        self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0),
             limits=httpx.Limits(max_connections=50, max_keepalive_connections=10),
         )
 
-    def _get_auth_headers(self):
-        headers = dict(self._headers)
+    def _headers(self) -> dict:
+        h = {"Content-Type": "application/json", "User-Agent": "FIWB-AI/2.0"}
         api_key = get_supermemory_api_key()
         if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        return headers
+            h["Authorization"] = f"Bearer {api_key}"
+        return h
 
-    def _sanitize_tag(self, tag: str) -> str:
-        """Ensure tag only contains allowed characters (alphanumeric, -, _, :)"""
-        if not tag:
-            return tag
-        import re
-        # Replace common invalid chars with underscore
-        return re.sub(r'[^a-zA-Z0-9\-_:]', '_', tag)
+    def _ns_url(self, user_email: str, path: str) -> str:
+        ns = _sanitize_namespace(user_email)
+        return f"{self.base_url}/ns/{ns}/{path.lstrip('/')}"
 
     async def add_document(
         self,
         content: str,
-        metadata: dict,
-        user_email: str,
+        metadata: dict = None,
+        user_email: str = None,
         title: str = None,
         description: str = None,
-        container_tag: str = None,
-    ):
-        """Add a document to Supermemory V3."""
+        container_tag: str = None,  # legacy fallback
+    ) -> Optional[dict]:
         if not get_supermemory_api_key():
-            logger.warning("[SM] No API key configured — skipping add_document")
+            logger.warning("[SM] No API key -- skipping add_document")
             return None
-
+        metadata = metadata or {}
+        user_email = user_email or metadata.get("user_email") or container_tag or "default"
         try:
-            safe_content = (
-                content[:60000] + "\n[TRUNCATED]" if len(content) > 60000 else content
-            )
+            safe_content = content[:60000] + "\n[TRUNCATED]" if len(content) > 60000 else content
             clean_meta = {k: v for k, v in metadata.items() if v is not None}
             clean_meta.setdefault("type", "academic_material")
             clean_meta.setdefault("user_email", user_email)
@@ -106,206 +94,153 @@ class SupermemoryClient:
             if description:
                 clean_meta["description"] = description[:500]
 
-            payload = {
-                "content": safe_content, 
-                "metadata": clean_meta,
-            }
-            
-            tag = container_tag or user_email
-            if tag:
-                payload["containerTag"] = self._sanitize_tag(tag)
+            payload = {"content": safe_content, "metadata": clean_meta, "dreaming": "instant"}
+            url = self._ns_url(user_email, "document")
+            start = time.time()
+            resp = await self._http.post(url, json=payload, headers=self._headers())
+            latency = (time.time() - start) * 1000
 
-            start_time = time.time()
-            response = await self.client.post(
-                f"{self.base_url}/v3/documents", json=payload, headers=self._get_auth_headers()
-            )
-            latency = (time.time() - start_time) * 1000
-
-            if response.status_code in (400, 401):
-                logger.error(f"[SM] {response.status_code}: {response.text[:1000]}")
-                add_log("Supermemory", "POST", "/v3/documents", payload, response.text, latency, response.status_code)
+            if resp.status_code in (400, 401):
+                logger.error(f"[SM] {resp.status_code}: {resp.text[:500]}")
+                add_log("Supermemory", "POST", url, payload, resp.text, latency, resp.status_code)
                 return None
-
-            response.raise_for_status()
-            data = response.json()
-            add_log("Supermemory", "POST", "/v3/documents", payload, data, latency, response.status_code)
-            logger.info(f"[SM] Added doc to Supermemory: {title or 'untitled'} (ID: {data.get('id')})")
+            resp.raise_for_status()
+            data = resp.json()
+            add_log("Supermemory", "POST", url, payload, data, latency, resp.status_code)
+            logger.info(f"[SM] Added doc ns={_sanitize_namespace(user_email)} title={title or 'untitled'}")
             return data
-
         except Exception as e:
             logger.error(f"[SM] add_document error: {e}")
             return None
 
     async def search(
-        self, 
-        query: str, 
-        limit: int = 10, 
-        container_tag: str = None, 
-        user_id: str = "anonymous", 
-        filters: dict = None,
-        container_tags: list = None
-    ):
-        """Search Supermemory using V3 search for multi-container scoping."""
+        self,
+        query: str,
+        user_email: str = None,
+        limit: int = 10,
+        search_mode: str = "hybrid",
+        container_tag: str = None,   # legacy fallback
+        container_tags: list = None, # legacy fallback
+        user_id: str = None,         # legacy fallback
+        filters: dict = None,        # legacy, ignored
+    ) -> dict:
         if not get_supermemory_api_key():
             return {"results": []}
-
+        user_email = user_email or user_id or container_tag or (container_tags[0] if container_tags else None) or "default"
         try:
-            final_query = query.strip() if query and query.strip() else "*"
-            payload: dict = {
-                "q": final_query, 
-                "limit": limit
-            }
-            tags = []
-            if container_tag:
-                tags.append(self._sanitize_tag(container_tag))
-            if container_tags:
-                for t in container_tags:
-                    sanitized = self._sanitize_tag(t)
-                    if sanitized and sanitized not in tags:
-                        tags.append(sanitized)
-            if tags:
-                payload["containerTags"] = tags
+            final_query = (query or "").strip() or "*"
+            payload = {"query": final_query, "limit": limit, "searchMode": search_mode}
+            url = self._ns_url(user_email, "search")
+            start = time.time()
+            resp = await self._http.post(url, json=payload, headers=self._headers())
+            latency = (time.time() - start) * 1000
 
-            start_time = time.time()
-            response = await self.client.post(
-                f"{self.base_url}/v3/search", json=payload, headers=self._get_auth_headers()
-            )
-            latency = (time.time() - start_time) * 1000
-
-            if response.status_code == 401:
-                logger.error("[SM] 401 Unauthorized on search — check SUPERMEMORY_API_KEY")
-                add_log("Supermemory", "POST", "/v3/search", payload, "Unauthorized", latency, response.status_code)
+            if resp.status_code == 401:
+                logger.error("[SM] 401 Unauthorized -- check SUPERMEMORY_API_KEY")
+                add_log("Supermemory", "POST", url, payload, "Unauthorized", latency, 401)
                 return {"results": []}
-
-            if response.status_code != 200:
-                logger.warning(f"[SM] Search {response.status_code}: {response.text[:200]}")
-                add_log("Supermemory", "POST", "/v3/search", payload, response.text, latency, response.status_code)
+            if resp.status_code != 200:
+                logger.warning(f"[SM] Search {resp.status_code}: {resp.text[:200]}")
+                add_log("Supermemory", "POST", url, payload, resp.text, latency, resp.status_code)
                 return {"results": []}
-
-            data = response.json()
-            add_log("Supermemory", "POST", "/v3/search", payload, data, latency, response.status_code)
+            data = resp.json()
+            add_log("Supermemory", "POST", url, payload, data, latency, resp.status_code)
             return data
         except Exception as e:
-            logger.error(f"[SM] Search error: {e}")
+            logger.error(f"[SM] search error: {e}")
             return {"results": []}
 
-
-    async def delete_document(self, document_id: str) -> bool:
-        """Delete a document from Supermemory."""
+    async def get_profile(self, user_email: str) -> dict:
         if not get_supermemory_api_key():
-            return False
-            
+            return {}
         try:
-            response = await self.client.delete(f"{self.base_url}/v3/documents/{document_id}", headers=self._get_auth_headers())
-            return response.status_code == 200
+            url = self._ns_url(user_email, "profile")
+            resp = await self._http.post(url, json={}, headers=self._headers())
+            if resp.status_code == 200:
+                return resp.json().get("profile", {})
         except Exception as e:
-            logger.error(f"[SM] Delete error: {e}")
+            logger.error(f"[SM] get_profile error: {e}")
+        return {}
+
+    async def delete_document(self, document_id: str, user_email: str = None) -> bool:
+        if not get_supermemory_api_key() or not user_email:
+            return False
+        try:
+            url = self._ns_url(user_email, "document")
+            resp = await self._http.request("DELETE", url, json={"ids": [document_id]}, headers=self._headers())
+            return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"[SM] delete_document error: {e}")
             return False
 
-    async def delete_message_memories(self, user_email: str, message_id: int):
-        """Finds and deletes all enhanced memories associated with a specific assistant message ID."""
-        if not SUPERMEMORY_API_KEY:
-            return
-            
-        try:
-            logger.info(f"[SM] delete_message_memories placeholder for message_id {message_id}")
-        except Exception as e:
-            logger.error(f"[SM] Error deleting message memories: {e}")
-
-    def flatten_v3(self, res):
-        """Alias for flatten_sm — backwards compatibility."""
-        return self.flatten_sm(res)
-
-    def flatten_sm(self, res):
-        """Flatten Supermemory results (V3 or V4) into chunks with parent metadata."""
+    def flatten_sm(self, res: dict) -> List[dict]:
         if not res or not isinstance(res, dict):
             return []
-        
         all_chunks = []
         for item in res.get("results", []):
             doc_meta = item.get("metadata") or {}
             if not isinstance(doc_meta, dict):
                 doc_meta = {}
-            doc_id = item.get("documentId") or item.get("id")
+            doc_id = item.get("id") or item.get("documentId")
             doc_title = item.get("title") or doc_meta.get("title") or doc_meta.get("file_name")
 
-            # ── V3 structure: each document has a 'chunks' array ──
             if "chunks" in item and isinstance(item["chunks"], list):
                 for chunk_item in item["chunks"]:
                     content = chunk_item.get("content") or ""
-                    if not content:
+                    if not content or self._is_binary_noise(content):
                         continue
                     content = clean_pdf_math_text(content)
-
-                    # Softened binary filter
-                    if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
-                        continue
-                    sample = content[:500]
-                    if sample:
-                        printable_count = sum(1 for c in sample if c.isprintable() or c.isspace())
-                        if (printable_count / len(sample)) < 0.3:
-                            continue
-
                     chunk_meta = dict(doc_meta)
                     chunk_meta["documentId"] = doc_id
                     if doc_title:
                         chunk_meta.setdefault("title", doc_title)
                         chunk_meta.setdefault("file_name", doc_title)
-                    if "page_number" in chunk_item:
-                        chunk_meta["page_number"] = chunk_item["page_number"]
-                    if isinstance(chunk_item.get("metadata"), dict):
-                        chunk_meta.update(chunk_item["metadata"])
-
                     all_chunks.append({"content": content, "metadata": chunk_meta})
-
-            # ── V4 structure / single chunk ──
             else:
-                content = item.get("memory") or item.get("chunk") or ""
-                if not content:
+                content = item.get("memory") or item.get("chunk") or item.get("content") or ""
+                if not content or self._is_binary_noise(content):
                     continue
                 content = clean_pdf_math_text(content)
-                if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
-                    continue
-                sample = content[:500]
-                if sample:
-                    printable_count = sum(1 for c in sample if c.isprintable() or c.isspace())
-                    if (printable_count / len(sample)) < 0.3:
-                        continue
-
                 chunk_meta = dict(doc_meta)
                 chunk_meta["documentId"] = doc_id
                 if doc_title:
                     chunk_meta.setdefault("title", doc_title)
                     chunk_meta.setdefault("file_name", doc_title)
-
                 all_chunks.append({"content": content, "metadata": chunk_meta})
-                
         return all_chunks
 
-    async def get_document_content(self, doc_id: str) -> Optional[dict]:
-        """Fetch document content from Supermemory V4 by search or document ID."""
+    def flatten_v3(self, res: dict) -> List[dict]:
+        return self.flatten_sm(res)
+
+    def _is_binary_noise(self, content: str) -> bool:
+        if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
+            return True
+        sample = content[:500]
+        if sample:
+            printable = sum(1 for c in sample if c.isprintable() or c.isspace())
+            if (printable / len(sample)) < 0.3:
+                return True
+        return False
+
+    async def get_document_content(self, doc_id: str, user_email: str = None) -> Optional[dict]:
         try:
-            res = await self.search(query="*", limit=20)
+            res = await self.search(query="*", user_email=user_email or "default", limit=20)
             chunks = self.flatten_sm(res)
             doc_str = str(doc_id).strip()
             for chunk in chunks:
                 meta = chunk.get("metadata", {})
-                if (
-                    doc_str == str(meta.get("documentId"))
-                    or doc_str == str(meta.get("id"))
-                    or doc_str == str(meta.get("material_id"))
-                    or doc_str in str(meta.get("passage_id", ""))
-                ):
+                if doc_str == str(meta.get("documentId")) or doc_str == str(meta.get("material_id")):
                     return chunk
-            if chunks:
-                return chunks[0]
+            return chunks[0] if chunks else None
         except Exception as e:
-            logger.error(f"[SM] Error getting document {doc_id}: {e}")
+            logger.error(f"[SM] get_document_content error: {e}")
         return None
 
+    async def delete_message_memories(self, user_email: str, message_id: int):
+        logger.info(f"[SM] delete_message_memories placeholder for message_id {message_id}")
 
-# Singleton instance
-_sm_client: SupermemoryClient = None
+
+_sm_client: Optional[SupermemoryClient] = None
 
 
 def get_sm_client() -> SupermemoryClient:
@@ -315,6 +250,6 @@ def get_sm_client() -> SupermemoryClient:
     return _sm_client
 
 
-def get_ms_client():
-    """Backwards compatibility alias"""
+def get_ms_client() -> SupermemoryClient:
+    """Backwards-compatibility alias."""
     return get_sm_client()

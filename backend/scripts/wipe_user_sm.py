@@ -21,7 +21,7 @@ async def main():
     
     # Search for all academic_material for this user
     # Note: we use query='*' and limit=100 (API max)
-    res = await sm.search(query="*", limit=100)
+    res = await sm.search(query="*", limit=100, user_id=user_email, container_tag=user_email)
     results = res.get("results", [])
     
     to_delete = [
@@ -36,7 +36,7 @@ async def main():
     deleted_count = 0
     for doc_id in to_delete:
         print(f"  Deleting {doc_id}...", end=" ", flush=True)
-        success = await sm.delete_document(doc_id)
+        success = await sm.delete_document(doc_id, user_email=user_email)
         if success:
             print("OK")
             deleted_count += 1

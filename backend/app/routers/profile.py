@@ -920,12 +920,18 @@ async def delete_material(
             ]
         }
         # Search to find the doc ID
-        search_res = await sm.search(query="*", filters=filters, limit=20)
+        search_res = await sm.search(
+            query="*",
+            filters=filters,
+            limit=20,
+            user_id=current_user.email,
+            container_tag=current_user.email,
+        )
         docs_to_delete = search_res.get("results", [])
         for doc in docs_to_delete:
             doc_id = doc.get("documentId")
             if doc_id:
-                await sm.delete_document(doc_id)
+                await sm.delete_document(doc_id, user_email=current_user.email)
     except Exception as e:
         # We don't block DB deletion if SM fails, but we log it
         print(f"Error deleting from Memsapien during material removal: {e}")

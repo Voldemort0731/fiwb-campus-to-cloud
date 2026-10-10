@@ -995,8 +995,8 @@ async def _analyze_and_update_user_profile(thread_id: int, user_email: str):
         try:
             profile_res = await sm.search(
                 query="user learning style learning profile strengths gaps personal context student profile",
-                filters={"AND": [{"key": "user_id", "value": user_email}, {"key": "type", "value": "user_profile"}]},
-                limit=5
+                user_email=user_email,
+                limit=5,
             )
             flattened = sm.flatten_v3(profile_res)
             past_profile_text = "\n\n".join([r.get("content", "") for r in flattened if r.get("content")])
@@ -1154,7 +1154,7 @@ async def upload_file(
     new_mat.source_link = f"{backend_url}/profile/proxy/drive/{new_mat.id}"
     await db.commit()
 
-    # 3. Index into Supermemory with containerTag user_{id} and material_id
+    # 3. Index into Supermemory with the logged-in email containerTag and material_id
     sm = get_ms_client()
     indexed = False
     try:
@@ -1173,7 +1173,6 @@ async def upload_file(
             metadata=sm_meta,
             user_email=current_user.email,
             title=filename,
-            container_tag=f"user_{current_user.id}"
         )
         if sm_res:
             new_mat.indexed_in_memsapien = True

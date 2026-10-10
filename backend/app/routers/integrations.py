@@ -141,8 +141,7 @@ async def manual_upload(
                 "source_link": new_mat.source_link
             },
             user_email=current_user.email,
-            title=filename,
-            container_tag=f"user_{current_user.id}"
+            title=filename
         )
         if sm_id:
             new_mat.indexed_in_memsapien = True
@@ -350,8 +349,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     "source_link": cw_link
                                 }, 
                                 user_email=email, 
-                                title=title,
-                                container_tag=f"user_{user_id}"
+                                title=title
                             )
                             if sm_id:
                                 mat_for_index.indexed_in_memsapien = True
@@ -416,8 +414,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                             "source_link": new_mat.source_link
                                         }, 
                                         user_email=email, 
-                                        title=f"Linked File ({fid[:8]})",
-                                        container_tag=f"user_{user_id}"
+                                        title=f"Linked File ({fid[:8]})"
                                     )
 
                         # B. Formal attachments
@@ -476,8 +473,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         "source_link": mat_to_index.source_link
                                     },
                                     user_email=email,
-                                    title=f"Attachment: {df['title']}",
-                                    container_tag=f"user_{user_id}"
+                                    title=f"Attachment: {df['title']}"
                                 )
                                 mat_to_index.indexed_in_memsapien = True
                                 await db.commit()
@@ -492,8 +488,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 await get_ms_client().add_document(
                                     f"Course: {course.name}\nAssignment: {title}\nLinked resource: {link_title}\nURL: {link_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": link_url},
-                                    user_email=email, title=f"Link: {link_title}",
-                                    container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Link: {link_title}"
                                 )
                                 cw_processed_ids.add(link_url)
                             elif 'youtubeVideo' in mat_ref:
@@ -517,8 +512,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 await get_ms_client().add_document(
                                     f"Course: {course.name}\nAssignment: {title}\nYouTube video: {yt_title}\nURL: {yt_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": yt_url},
-                                    user_email=email, title=f"Video: {yt_title}",
-                                    container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Video: {yt_title}"
                                 )
                                 new_mat.indexed_in_memsapien = True
                                 await db.commit()
@@ -616,8 +610,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     "source_link": ann_link
                                 }, 
                                 user_email=email, 
-                                title=f"Announcement: {course.name}",
-                                container_tag=f"user_{user_id}"
+                                title=f"Announcement: {course.name}"
                             )
                             if sm_id:
                                 ann_mat.indexed_in_memsapien = True
@@ -677,8 +670,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                             "source_link": new_mat.source_link
                                         }, 
                                         user_email=email,
-                                        title=f"Drive Link in Announcement",
-                                        container_tag=f"user_{user_id}"
+                                        title=f"Drive Link in Announcement"
                                     )
                                     processed_file_ids.add(fid)
 
@@ -739,8 +731,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         "source_link": mat_to_index.source_link
                                     },
                                     user_email=email,
-                                    title=f"Attachment: {df['title']}",
-                                    container_tag=f"user_{user_id}"
+                                    title=f"Attachment: {df['title']}"
                                 )
                                 mat_to_index.indexed_in_memsapien = True
                                 await db.commit()
@@ -755,7 +746,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 await get_ms_client().add_document(
                                     f"Course: {course.name}\nAnnouncement: {text[:100]}\nLinked resource: {link_title}\nURL: {link_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": link_url},
-                                    user_email=email, title=f"Link: {link_title}", container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Link: {link_title}"
                                 )
                                 processed_file_ids.add(link_url)
                             elif 'youtubeVideo' in mat_ref:
@@ -779,7 +770,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 await get_ms_client().add_document(
                                     f"Course: {course.name}\nAnnouncement: {text[:100]}\nYouTube video: {yt_title}\nURL: {yt_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": yt_url},
-                                    user_email=email, title=f"Video: {yt_title}", container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Video: {yt_title}"
                                 )
                                 new_mat.indexed_in_memsapien = True
                                 await db.commit()
@@ -911,8 +902,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                             "source_link": new_mat.source_link
                                         }, 
                                         user_email=email, 
-                                        title=f"Linked File ({fid[:8]})",
-                                        container_tag=f"user_{user_id}"
+                                        title=f"Linked File ({fid[:8]})"
                                     )
                                     resource_processed_ids.add(fid)
 
@@ -973,8 +963,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         "source_link": mat_to_index.source_link
                                     },
                                     user_email=email,
-                                    title=f"Attachment: {df['title']}",
-                                    container_tag=f"user_{user_id}"
+                                    title=f"Attachment: {df['title']}"
                                 )
                                 mat_to_index.indexed_in_memsapien = True
                                 await db.commit()
@@ -989,7 +978,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 await get_ms_client().add_document(
                                     f"Course: {course.name}\nResource: {title}\nLinked resource: {link_title}\nURL: {link_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": link_url},
-                                    user_email=email, title=f"Link: {link_title}", container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Link: {link_title}"
                                 )
                                 resource_processed_ids.add(link_url)
                             elif 'youtubeVideo' in mat_ref:
@@ -1019,7 +1008,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         "material_id": str(new_mat.id),
                                         "source_link": yt_url
                                     },
-                                    user_email=email, title=f"Video: {yt_title}", container_tag=f"user_{user_id}"
+                                    user_email=email, title=f"Video: {yt_title}"
                                 )
                                 new_mat.indexed_in_memsapien = True
                                 await db.commit()
