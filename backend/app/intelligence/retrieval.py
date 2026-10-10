@@ -59,33 +59,14 @@ class RetrievalOrchestrator:
         return {"results": merged}
 
     async def _get_container_tags(self) -> List[str]:
-        """Collect all relevant container tags for this user: user_{id}, email, and courses."""
-        tags = []
+        """Return the single unified container tag for this user: user_{id}."""
         uid = await self._ensure_user_id()
         if uid:
-            tags.append(f"user_{uid}")
+            return [f"user_{uid}"]
+        # Fallback: if no DB user id, use email (should not happen in practice)
         if self.user_email:
-            tags.append(self.user_email)
-
-        try:
-            if uid:
-                async with AsyncSessionLocal() as db:
-                    from app.models.database import Enrollment, Course
-                    en_res = await db.execute(select(Enrollment.course_id).where(Enrollment.student_id == uid))
-                    for cid in en_res.scalars().all():
-                        c_tag = f"course_{cid}"
-                        if c_tag not in tags:
-                            tags.append(c_tag)
-                    
-                    c_res = await db.execute(select(Course.id).where(Course.user_id == uid))
-                    for cid in c_res.scalars().all():
-                        c_tag = f"course_{cid}"
-                        if c_tag not in tags:
-                            tags.append(c_tag)
-        except Exception as e:
-            logger.error(f"[Retrieval] Error fetching container tags: {e}")
-
-        return tags
+            return [self.user_email]
+        return []
 
     async def retrieve_context(
         self, query: str, query_type: str = "academic_question", history: List[Dict] = None

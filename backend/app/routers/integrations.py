@@ -351,7 +351,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 }, 
                                 user_email=email, 
                                 title=title,
-                                container_tag=f"course_{course.id}"
+                                container_tag=f"user_{user_id}"
                             )
                             if sm_id:
                                 mat_for_index.indexed_in_memsapien = True
@@ -417,7 +417,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         }, 
                                         user_email=email, 
                                         title=f"Linked File ({fid[:8]})",
-                                        container_tag=f"course_{course.id}"
+                                        container_tag=f"user_{user_id}"
                                     )
 
                         # B. Formal attachments
@@ -477,7 +477,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     },
                                     user_email=email,
                                     title=f"Attachment: {df['title']}",
-                                    container_tag=f"course_{course.id}"
+                                    container_tag=f"user_{user_id}"
                                 )
                                 mat_to_index.indexed_in_memsapien = True
                                 await db.commit()
@@ -493,7 +493,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     f"Course: {course.name}\nAssignment: {title}\nLinked resource: {link_title}\nURL: {link_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": link_url},
                                     user_email=email, title=f"Link: {link_title}",
-                                    container_tag=f"course_{course.id}"
+                                    container_tag=f"user_{user_id}"
                                 )
                                 cw_processed_ids.add(link_url)
                             elif 'youtubeVideo' in mat_ref:
@@ -518,7 +518,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     f"Course: {course.name}\nAssignment: {title}\nYouTube video: {yt_title}\nURL: {yt_url}",
                                     metadata={"source": "classroom", "type": "academic_material", "course": course.name, "user_id": email, "source_link": yt_url},
                                     user_email=email, title=f"Video: {yt_title}",
-                                    container_tag=f"course_{course.id}"
+                                    container_tag=f"user_{user_id}"
                                 )
                                 new_mat.indexed_in_memsapien = True
                                 await db.commit()
@@ -617,7 +617,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                 }, 
                                 user_email=email, 
                                 title=f"Announcement: {course.name}",
-                                container_tag=f"course_{course.id}"
+                                container_tag=f"user_{user_id}"
                             )
                             if sm_id:
                                 ann_mat.indexed_in_memsapien = True
@@ -678,7 +678,7 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                         }, 
                                         user_email=email,
                                         title=f"Drive Link in Announcement",
-                                        container_tag=f"course_{course.id}"
+                                        container_tag=f"user_{user_id}"
                                     )
                                     processed_file_ids.add(fid)
 
