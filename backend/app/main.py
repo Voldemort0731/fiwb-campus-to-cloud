@@ -89,6 +89,7 @@ app.add_middleware(
         "https://anthropic-hack-deployment-git-main-owaissayyed2007s-projects.vercel.app",
         "https://anthropic-hack-deployment-efjbedkj7-owaissayyed2007s-projects.vercel.app",
     ],
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
