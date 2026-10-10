@@ -7,6 +7,7 @@ Supermemory V5 client.
 """
 import httpx
 import re
+import json
 import logging
 import os
 import time
@@ -55,7 +56,7 @@ class SupermemoryClient:
     def __init__(self):
         self.base_url = get_supermemory_base_url()
         self._http = httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0),
+            timeout=httpx.Timeout(60.0),
             limits=httpx.Limits(max_connections=50, max_keepalive_connections=10),
         )
 
@@ -87,7 +88,6 @@ class SupermemoryClient:
         metadata = metadata or {}
         user_email = user_email or metadata.get("user_email") or container_tag or "default"
         try:
-            safe_content = content[:60000] + "\n[TRUNCATED]" if len(content) > 60000 else content
             clean_meta = {k: v for k, v in metadata.items() if v is not None}
             clean_meta.setdefault("type", "academic_material")
             clean_meta.setdefault("user_email", user_email)
@@ -97,7 +97,7 @@ class SupermemoryClient:
                 clean_meta["description"] = description[:500]
 
             payload: dict = {
-                "content": safe_content,
+                "content": content,
                 "metadata": clean_meta,
                 "dreaming": dreaming,
             }
@@ -120,6 +120,62 @@ class SupermemoryClient:
             return data
         except Exception as e:
             logger.error(f"[SM] add_document error: {e}")
+            return None
+
+    async def upload_file(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        user_email: str = None,
+        metadata: dict = None,
+        title: str = None,
+        doc_id: str = None,
+        dreaming: str = "dynamic",
+    ) -> Optional[dict]:
+        """
+        Uploads a raw file (PDF, DOCX, PPTX, etc.) directly to Supermemory V5 via:
+        POST /ns/{namespace}/document/file (multipart/form-data)
+        Supermemory parses, extracts, and indexes all pages automatically up to 50MB.
+        """
+        if not get_supermemory_api_key():
+            logger.warning("[SM] No API key -- skipping upload_file")
+            return None
+        metadata = metadata or {}
+        user_email = user_email or metadata.get("user_email") or "default"
+        try:
+            clean_meta = {k: v for k, v in metadata.items() if v is not None}
+            clean_meta.setdefault("type", "academic_material")
+            clean_meta.setdefault("user_email", user_email)
+            if title:
+                clean_meta["title"] = title
+
+            headers = {"User-Agent": "FIWB-AI/2.0"}
+            api_key = get_supermemory_api_key()
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+
+            files = {"file": (filename, file_bytes)}
+            data = {
+                "metadata": json.dumps(clean_meta),
+                "dreaming": dreaming,
+            }
+
+            url = self._ns_url(user_email, "document/file")
+            start = time.time()
+            resp = await self._http.post(url, files=files, data=data, headers=headers)
+            latency = (time.time() - start) * 1000
+
+            if resp.status_code in (400, 401):
+                logger.error(f"[SM] upload_file {resp.status_code}: {resp.text[:500]}")
+                add_log("Supermemory", "POST", url, {"filename": filename, "meta": clean_meta}, resp.text, latency, resp.status_code)
+                return None
+            resp.raise_for_status()
+            res_data = resp.json()
+            add_log("Supermemory", "POST", url, {"filename": filename, "meta": clean_meta}, res_data, latency, resp.status_code)
+            logger.info(f"[SM] Uploaded file ns={_sanitize_namespace(user_email)} filename={filename} id={res_data.get('id')}")
+            return res_data
+        except Exception as e:
+            logger.error(f"[SM] upload_file error: {e}")
             return None
 
     async def search(

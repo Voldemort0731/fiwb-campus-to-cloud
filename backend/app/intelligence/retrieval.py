@@ -90,52 +90,105 @@ class RetrievalOrchestrator:
         flatten = self.sm.flatten_sm
         chunks = flatten(res)
 
-        # Dual-grounding with local DB materials for user manual uploads and chat uploads
+        # Dual-grounding with local DB materials for user documents
         user_id = await self._ensure_user_id()
         if user_id:
             try:
                 async with AsyncSessionLocal() as db:
                     mat_res = await db.execute(
                         select(Material).where(
-                            Material.user_id == user_id,
-                            Material.source.in_(["manual_upload", "chat_upload", "file"])
-                        ).order_by(Material.created_at.desc()).limit(15)
+                            Material.user_id == user_id
+                        ).order_by(Material.created_at.desc()).limit(20)
                     )
                     user_mats = mat_res.scalars().all()
 
                     query_lower = search_query.lower()
                     backend_url = os.getenv("BACKEND_URL", "http://localhost:8002")
 
+                    stop_words = {
+                        "the", "and", "for", "with", "this", "that", "from", "what", "which", 
+                        "where", "when", "how", "why", "are", "can", "could", "would", "should", 
+                        "about", "explain", "tell", "show", "give", "does", "have", "been", "will"
+                    }
+                    query_tokens = [
+                        w for w in re.split(r'[\s.,;:?!/\\()\-_"\'`]+', query_lower)
+                        if len(w) >= 3 and w not in stop_words
+                    ]
+                    is_upload_intent = any(k in query_lower for k in [
+                        "upload", "assignment", "document", "file", "pdf", "my notes", "dashboard", "attached", "manual", "lab"
+                    ])
+
+                    local_chunks = []
                     for mat in user_mats:
+                        title_lower = mat.title.lower() if mat.title else ""
+                        title_words = [w for w in re.split(r'[\s._\-]+', title_lower) if len(w) > 2]
+                        title_match = any(t in query_lower for t in title_words) if title_words else False
+
+                        content_text = mat.full_text or mat.content_preview or ""
+                        if not content_text.strip():
+                            continue
+
+                        # If pages are separated by form feed \x0c
+                        if "\x0c" in content_text:
+                            pages = content_text.split("\x0c")
+                        else:
+                            # Split into ~2500 char sections as virtual pages
+                            step = 2500
+                            pages = [content_text[i:i + step] for i in range(0, len(content_text), step)]
+
+                        scored_pages = []
+                        for idx, p_text in enumerate(pages):
+                            p_clean = p_text.strip()
+                            if not p_clean:
+                                continue
+                            p_lower = p_clean.lower()
+                            # Count matching query tokens in this page
+                            match_count = sum(1 for tok in query_tokens if tok in p_lower)
+                            scored_pages.append((match_count, idx + 1, p_clean))
+
+                        # Sort pages by relevance score descending
+                        scored_pages.sort(key=lambda x: x[0], reverse=True)
+
                         # Check if SM search already returned chunks for this material
-                        already_present = any(
+                        already_in_sm = any(
                             str(c.get("metadata", {}).get("material_id")) == str(mat.id)
                             for c in chunks
                         )
-                        if already_present:
-                            continue
 
-                        # Check if query matches keywords in title or general upload query
-                        title_words = [w for w in re.split(r'[\s._\-]+', mat.title.lower()) if len(w) > 2]
-                        matches_query = any(w in query_lower for w in title_words) if title_words else False
-                        is_upload_intent = any(k in query_lower for k in ["upload", "assignment", "document", "file", "pdf", "my notes", "dashboard", "attached"])
+                        selected_pages = []
+                        if scored_pages:
+                            best_score, best_pno, best_txt = scored_pages[0]
+                            if best_score > 0:
+                                # High token overlap on this page
+                                selected_pages.append((best_pno, best_txt))
+                                # Also include 2nd best page if strong score
+                                if len(scored_pages) > 1 and scored_pages[1][0] >= 2:
+                                    selected_pages.append((scored_pages[1][1], scored_pages[1][2]))
+                            elif (title_match or is_upload_intent) and not already_in_sm and len(chunks) + len(local_chunks) < 6:
+                                # Include first page as default
+                                selected_pages.append((scored_pages[0][1], scored_pages[0][2]))
 
-                        if matches_query or (is_upload_intent and len(chunks) < 4):
-                            content_text = mat.full_text or mat.content_preview or ""
-                            if content_text.strip():
-                                chunks.append({
-                                    "content": f"User Document: {mat.title}\n\n{content_text[:4000]}",
-                                    "metadata": {
-                                        "material_id": str(mat.id),
-                                        "title": mat.title,
-                                        "file_name": mat.title,
-                                        "page_number": 1,
-                                        "source": mat.source,
-                                        "type": "user_upload",
-                                        "source_link": mat.source_link or f"{backend_url}/profile/proxy/drive/{mat.id}"
-                                    }
-                                })
-                                logger.info(f"[Retrieval] Added local DB grounding chunk for user material: {mat.title} (ID: {mat.id})")
+                        for page_no, page_content in selected_pages:
+                            # Avoid duplicate chunk
+                            chunk_preview = page_content[:3500]
+                            local_chunks.append({
+                                "content": f"Document: {mat.title} (Page {page_no})\n\n{chunk_preview}",
+                                "metadata": {
+                                    "material_id": str(mat.id),
+                                    "title": mat.title,
+                                    "file_name": mat.title,
+                                    "page_number": page_no,
+                                    "source": mat.source,
+                                    "type": "academic_material",
+                                    "source_link": mat.source_link or f"{backend_url}/profile/proxy/drive/{mat.id}"
+                                }
+                            })
+                            logger.info(f"[Retrieval] Added local DB grounding chunk for {mat.title} (ID: {mat.id}, Page: {page_no})")
+
+                    # Add local chunks up to limit
+                    for lc in local_chunks:
+                        if len(chunks) < 12:
+                            chunks.append(lc)
             except Exception as e:
                 logger.error(f"[Retrieval] Local material dual-grounding error: {e}")
 

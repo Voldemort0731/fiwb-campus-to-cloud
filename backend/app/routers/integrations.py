@@ -40,23 +40,30 @@ async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str) -> str:
         if mime_type == "application/pdf":
             from pypdf import PdfReader
             reader = PdfReader(io.BytesIO(raw_bytes))
-            text = "\n".join(p.extract_text() or "" for p in reader.pages)[:15000]
+            text = "\x0c".join(p.extract_text() or "" for p in reader.pages)
             return text
         elif mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             import docx
             doc = docx.Document(io.BytesIO(raw_bytes))
-            text = "\n".join(para.text for para in doc.paragraphs)[:15000]
+            text = "\n".join(para.text for para in doc.paragraphs if para.text)
             return text
         elif mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
             from pptx import Presentation
             prs = Presentation(io.BytesIO(raw_bytes))
             text_runs = []
-            for slide in prs.slides:
+            for slide_num, slide in enumerate(prs.slides, start=1):
+                slide_texts = []
                 for shape in slide.shapes:
-                    if hasattr(shape, "text"):
-                        text_runs.append(shape.text)
-                text_runs.append("\n")
-            return "".join(text_runs)[:15000]
+                    if hasattr(shape, "text") and shape.text:
+                        slide_texts.append(shape.text.strip())
+                    elif shape.has_table:
+                        for row in shape.table.rows:
+                            row_txt = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                            if row_txt:
+                                slide_texts.append(row_txt)
+                if slide_texts:
+                    text_runs.append(f"[Slide {slide_num}]\n" + "\n".join(slide_texts))
+            return "\n\n".join(text_runs)
         elif mime_type.startswith("image/"):
             try:
                 b64 = base64.b64encode(raw_bytes).decode("utf-8")
@@ -78,12 +85,12 @@ async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str) -> str:
                 
                 # Use unified completion (LiteLLM handles vision for Gemini/GPT-4o)
                 resp = await unified_completion(messages, tier="pro")
-                return resp["text"][:15000]
+                return resp["text"]
             except Exception as e:
                 logger.error(f"Manual vision OCR error: {e}")
                 return "[Image content could not be processed]"
         elif mime_type == "text/plain" or mime_type.startswith("text/"):
-            return raw_bytes.decode("utf-8", errors="replace")[:15000]
+            return raw_bytes.decode("utf-8", errors="replace")
         return ""
     except Exception as e:
         logger.error(f"Manual text extraction failed: {e}")
@@ -128,22 +135,33 @@ async def manual_upload(
     new_mat.source_link = f"{backend_url}/profile/proxy/drive/{new_mat.id}"
     await db.commit()
     
-    # 4. Index in Memsapien
+    # 4. Index in Supermemory (upload native file binary for full multi-page parsing)
     try:
         sm = get_ms_client()
-        sm_id = await sm.add_document(
-            content=f"User Uploaded Document: {filename}\n\n{content or 'Binary file content'}",
-            metadata={
-                "source": "manual_upload",
-                "type": "user_upload",
-                "user_id": current_user.email,
-                "material_id": str(new_mat.id),
-                "source_link": new_mat.source_link
-            },
+        sm_meta = {
+            "source": "manual_upload",
+            "type": "user_upload",
+            "user_id": current_user.email,
+            "material_id": str(new_mat.id),
+            "source_link": new_mat.source_link
+        }
+        sm_res = await sm.upload_file(
+            file_bytes=file_bytes,
+            filename=filename,
             user_email=current_user.email,
-            title=filename
+            metadata=sm_meta,
+            title=filename,
+            doc_id=f"mat_{new_mat.id}"
         )
-        if sm_id:
+        if not sm_res and content:
+            sm_res = await sm.add_document(
+                content=f"User Uploaded Document: {filename}\n\n{content}",
+                metadata=sm_meta,
+                user_email=current_user.email,
+                title=filename,
+                doc_id=f"mat_{new_mat.id}"
+            )
+        if sm_res:
             new_mat.indexed_in_memsapien = True
             await db.commit()
     except Exception as e:
@@ -401,21 +419,37 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     new_mat.source_link = f"{os.getenv('BACKEND_URL', 'http://localhost:8002')}/profile/proxy/drive/{new_mat.id}"
                                     await db.commit()
 
-                                    # Push to SM with correct link
-                                    att_doc = f"Course: {course.name}\nSource Assignment: {title}\nFile Content:\n{content}"
-                                    await get_ms_client().add_document(
-                                        att_doc, 
-                                        metadata={
-                                            "source": "classroom", 
-                                            "type": "academic_material", 
-                                            "course": course.name, 
-                                            "user_id": email,
-                                            "material_id": str(new_mat.id),
-                                            "source_link": new_mat.source_link
-                                        }, 
-                                        user_email=email, 
-                                        title=f"Linked File ({fid[:8]})"
-                                    )
+                                    # Push to SM with correct link and full multi-page parsing
+                                    sm_meta = {
+                                        "source": "classroom", 
+                                        "type": "academic_material", 
+                                        "course": course.name, 
+                                        "user_id": email,
+                                        "material_id": str(new_mat.id),
+                                        "source_link": new_mat.source_link
+                                    }
+                                    sm_res = None
+                                    if raw_bytes:
+                                        sm_res = await get_ms_client().upload_file(
+                                            file_bytes=raw_bytes,
+                                            filename=f"file_{fid[:8]}",
+                                            user_email=email,
+                                            metadata=sm_meta,
+                                            title=f"Linked File ({fid[:8]})",
+                                            doc_id=f"mat_{new_mat.id}"
+                                        )
+                                    if not sm_res and content:
+                                        att_doc = f"Course: {course.name}\nSource Assignment: {title}\nFile Content:\n{content}"
+                                        sm_res = await get_ms_client().add_document(
+                                            att_doc, 
+                                            metadata=sm_meta, 
+                                            user_email=email, 
+                                            title=f"Linked File ({fid[:8]})",
+                                            doc_id=f"mat_{new_mat.id}"
+                                        )
+                                    if sm_res:
+                                        new_mat.indexed_in_memsapien = True
+                                        await db.commit()
 
                         # B. Formal attachments
                         for mat_ref in cw.get('materials', []):
@@ -461,22 +495,36 @@ async def _do_classroom_sync(user_id: int, email: str, creds):
                                     mat_to_index.source_link = f"{backend_url}/profile/proxy/drive/{mat_to_index.id}"
                                     await db.commit()
 
-                                sm_content = f"Course: {course.name}\nSource Assignment: {title}\nFile: {df['title']}\n\n{content}" if content else f"Course: {course.name}\nSource Assignment: {title}\nFile attachment: {df['title']}\nType: {df.get('mimeType', 'unknown')}"
-                                await get_ms_client().add_document(
-                                    sm_content,
-                                    metadata={
-                                        "source": "classroom",
-                                        "type": "academic_material",
-                                        "course": course.name,
-                                        "user_id": email,
-                                        "material_id": str(mat_to_index.id),
-                                        "source_link": mat_to_index.source_link
-                                    },
-                                    user_email=email,
-                                    title=f"Attachment: {df['title']}"
-                                )
-                                mat_to_index.indexed_in_memsapien = True
-                                await db.commit()
+                                sm_meta = {
+                                    "source": "classroom",
+                                    "type": "academic_material",
+                                    "course": course.name,
+                                    "user_id": email,
+                                    "material_id": str(mat_to_index.id),
+                                    "source_link": mat_to_index.source_link
+                                }
+                                sm_res = None
+                                if raw_bytes:
+                                    sm_res = await get_ms_client().upload_file(
+                                        file_bytes=raw_bytes,
+                                        filename=df['title'],
+                                        user_email=email,
+                                        metadata=sm_meta,
+                                        title=f"Attachment: {df['title']}",
+                                        doc_id=f"mat_{mat_to_index.id}"
+                                    )
+                                if not sm_res:
+                                    sm_content = f"Course: {course.name}\nSource Assignment: {title}\nFile: {df['title']}\n\n{content}" if content else f"Course: {course.name}\nSource Assignment: {title}\nFile attachment: {df['title']}\nType: {df.get('mimeType', 'unknown')}"
+                                    sm_res = await get_ms_client().add_document(
+                                        sm_content,
+                                        metadata=sm_meta,
+                                        user_email=email,
+                                        title=f"Attachment: {df['title']}",
+                                        doc_id=f"mat_{mat_to_index.id}"
+                                    )
+                                if sm_res:
+                                    mat_to_index.indexed_in_memsapien = True
+                                    await db.commit()
                                 cw_processed_ids.add(df['id'])
                             elif 'link' in mat_ref:
                                 link_data = mat_ref['link']
@@ -1041,26 +1089,34 @@ async def _get_drive_file_content(service, file_id: str, mime_type: str = "") ->
             
             if mime_type == "application/vnd.google-apps.document":
                 export = await asyncio.to_thread(lambda: service.files().export(fileId=file_id, mimeType="text/plain").execute())
-                return export.decode("utf-8", errors="replace")[:15000], raw_bytes
+                return export.decode("utf-8", errors="replace"), raw_bytes
             elif mime_type == "application/pdf":
                 from pypdf import PdfReader
                 reader = PdfReader(io.BytesIO(raw_bytes))
-                text = "\n".join(p.extract_text() or "" for p in reader.pages)[:15000]
+                text = "\x0c".join(p.extract_text() or "" for p in reader.pages)
                 return text, raw_bytes
             elif mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
                 import docx
                 doc = docx.Document(io.BytesIO(raw_bytes))
-                text = "\n".join(para.text for para in doc.paragraphs)[:15000]
+                text = "\n".join(para.text for para in doc.paragraphs if para.text)
                 return text, raw_bytes
             elif mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
                 from pptx import Presentation
                 prs = Presentation(io.BytesIO(raw_bytes))
                 text_runs = []
-                for slide in prs.slides:
+                for slide_num, slide in enumerate(prs.slides, start=1):
+                    slide_texts = []
                     for shape in slide.shapes:
-                        if hasattr(shape, "text"):
-                            text_runs.append(shape.text)
-                return "\n".join(text_runs)[:15000], raw_bytes
+                        if hasattr(shape, "text") and shape.text:
+                            slide_texts.append(shape.text.strip())
+                        elif shape.has_table:
+                            for row in shape.table.rows:
+                                row_txt = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                                if row_txt:
+                                    slide_texts.append(row_txt)
+                    if slide_texts:
+                        text_runs.append(f"[Slide {slide_num}]\n" + "\n".join(slide_texts))
+                return "\n\n".join(text_runs), raw_bytes
             elif mime_type.startswith("image/"):
                 # Vision OCR using gpt-4o-mini
                 try:

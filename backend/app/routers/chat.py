@@ -1044,13 +1044,19 @@ async def upload_file(
         try:
             from pptx import Presentation
             prs = Presentation(io.BytesIO(content_bytes))
-            text_runs = []
-            for slide in prs.slides:
+            slides_text = []
+            for s_idx, slide in enumerate(prs.slides, 1):
+                slide_parts = [f"--- Slide {s_idx} ---"]
                 for shape in slide.shapes:
-                    if hasattr(shape, "text"):
-                        text_runs.append(shape.text)
-                text_runs.append("\n")
-            extracted_text = "".join(text_runs)
+                    if hasattr(shape, "text") and shape.text:
+                        slide_parts.append(shape.text.strip())
+                    if hasattr(shape, "has_table") and shape.has_table:
+                        for row in shape.table.rows:
+                            row_txt = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                            if row_txt:
+                                slide_parts.append(row_txt)
+                slides_text.append("\n".join(slide_parts))
+            extracted_text = "\x0c".join(slides_text)
         except Exception as e:
             logger.error(f"[Chat Upload] PPTX parse error: {e}")
     elif mime_type.startswith("text/") or filename.lower().endswith((".txt", ".md", ".json", ".csv", ".py", ".js")):
@@ -1081,11 +1087,10 @@ async def upload_file(
     new_mat.source_link = f"{backend_url}/profile/proxy/drive/{new_mat.id}"
     await db.commit()
 
-    # 3. Index into Supermemory with the logged-in email containerTag and material_id
+    # 3. Index into Supermemory with the logged-in email namespace, using native file upload
     sm = get_ms_client()
     indexed = False
     try:
-        sm_content = f"User Chat Uploaded Document: {filename}\n\n{extracted_text or 'Binary file content'}"
         sm_meta = {
             "source": "chat_upload",
             "type": "chat_upload",
@@ -1095,12 +1100,24 @@ async def upload_file(
             "material_id": str(new_mat.id),
             "source_link": new_mat.source_link,
         }
-        sm_res = await sm.add_document(
-            content=sm_content,
-            metadata=sm_meta,
+        # Try native file binary ingestion first (Supermemory parses all pages up to 50MB)
+        sm_res = await sm.upload_file(
+            file_bytes=content_bytes,
+            filename=filename,
             user_email=current_user.email,
+            metadata=sm_meta,
             title=filename,
+            doc_id=f"mat_{new_mat.id}",
         )
+        # Fallback to text document endpoint if file upload is unsupported or failed
+        if not sm_res and extracted_text:
+            sm_res = await sm.add_document(
+                content=f"User Chat Uploaded Document: {filename}\n\n{extracted_text}",
+                metadata=sm_meta,
+                user_email=current_user.email,
+                title=filename,
+                doc_id=f"mat_{new_mat.id}",
+            )
         if sm_res:
             new_mat.indexed_in_memsapien = True
             await db.commit()
