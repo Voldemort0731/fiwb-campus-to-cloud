@@ -78,6 +78,8 @@ class SupermemoryClient:
         title: str = None,
         description: str = None,
         container_tag: str = None,  # legacy fallback
+        doc_id: str = None,
+        dreaming: str = "dynamic",
     ) -> Optional[dict]:
         if not get_supermemory_api_key():
             logger.warning("[SM] No API key -- skipping add_document")
@@ -94,7 +96,14 @@ class SupermemoryClient:
             if description:
                 clean_meta["description"] = description[:500]
 
-            payload = {"content": safe_content, "metadata": clean_meta, "dreaming": "instant"}
+            payload: dict = {
+                "content": safe_content,
+                "metadata": clean_meta,
+                "dreaming": dreaming,
+            }
+            if doc_id:
+                payload["id"] = str(doc_id)
+
             url = self._ns_url(user_email, "document")
             start = time.time()
             resp = await self._http.post(url, json=payload, headers=self._headers())
@@ -107,7 +116,7 @@ class SupermemoryClient:
             resp.raise_for_status()
             data = resp.json()
             add_log("Supermemory", "POST", url, payload, data, latency, resp.status_code)
-            logger.info(f"[SM] Added doc ns={_sanitize_namespace(user_email)} title={title or 'untitled'}")
+            logger.info(f"[SM] Added doc ns={_sanitize_namespace(user_email)} title={title or 'untitled'} id={doc_id or data.get('id')}")
             return data
         except Exception as e:
             logger.error(f"[SM] add_document error: {e}")

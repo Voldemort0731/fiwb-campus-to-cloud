@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from app.models.database import get_db, ChatThread, ChatMessage, User, Material, AsyncSessionLocal
 from app.utils.dependencies import get_current_user
 from app.services.openai_service import (
-    triage_query, synthesize_memory, contextualize_query, stream_llm_response, extract_mastery_from_chat
+    triage_query, contextualize_query, stream_llm_response, extract_mastery_from_chat
 )
 from app.intelligence.retrieval import RetrievalOrchestrator
 from app.intelligence.prompt_architect import PromptArchitect
@@ -1024,22 +1024,24 @@ async def _analyze_and_update_user_profile(thread_id: int, user_email: str):
 
 async def _synthesize_and_store(thread_id: int, message_id: int, user_msg: str, ai_response: str, email: str):
 
-    """Background task: synthesize conversation into a Digital Twin memory."""
+    """Background task: store natural conversation turn into Supermemory Digital Twin and extract mastery."""
     try:
-        memory_doc = await synthesize_memory(user_msg, ai_response, email)
-        if memory_doc:
-            sm = get_ms_client()
-            await sm.add_document(
-                content=memory_doc,
-                metadata={
-                    "type": "enhanced_memory",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "thread_id": str(thread_id),
-                    "message_id": str(message_id),
-                },
-                user_email=email,
-                title="Learning Memory",
-            )
+        # ── Step 1: Ingest dialogue directly into Supermemory with stable thread ID ──
+        turn_content = f"Student: {user_msg}\nAI Tutor: {ai_response}"
+        sm = get_ms_client()
+        await sm.add_document(
+            content=turn_content,
+            user_email=email,
+            title=f"Chat Thread {thread_id}",
+            doc_id=f"thread_{thread_id}",
+            dreaming="dynamic",
+            metadata={
+                "type": "chat_conversation",
+                "thread_id": str(thread_id),
+                "message_id": str(message_id),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
             
         # ── Step 2: Extract Mastery ──────────────────────────────────
         mastery_data = await extract_mastery_from_chat(user_msg, ai_response)
