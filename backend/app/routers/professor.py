@@ -474,7 +474,7 @@ async def create_reinforcement_plan(
     Based on the following course materials, generate a targeted 'Reinforcement Plan' to help them overcome this hurdle.
     
     COURSE CONTEXT:
-    {context_text[:5000]}
+    {context_text}
     
     Return a professional markdown response with:
     1. A simplified explanation of the concept (The 'Aha!' moment).
@@ -655,7 +655,7 @@ async def generate_questions(
     [{{ "type": "mcq", "question": "...", "options": ["A", "B", "C", "D"], "answer": "A" }}, ...]
     
     MATERIAL:
-    {mat.full_text[:8000]}
+    {mat.full_text}
     """
     
     response_text = await generate_chat_response_simple([{"role": "user", "content": prompt}])

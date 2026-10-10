@@ -127,7 +127,7 @@ async def contextualize_query(query: str, history: list[dict]) -> str:
     """Rewrites conversational query into a standalone search query."""
     if not history: return query
     
-    history_str = "\n".join([f"{m['role']}: {m['content'][:300]}" for m in history[-5:]])
+    history_str = "\n".join([f"{m['role']}: {m['content']}" for m in history[-5:]])
     prompt = f"Rewrite this question into a focused, standalone academic search query.\n\nHISTORY:\n{history_str}\n\nQUESTION: {query}"
     
     try:

@@ -743,10 +743,10 @@ async def _generate_chat_response(
                         # If PDF pages separated by form feed \x0c
                         if "\x0c" in att_text:
                             att_pages = att_text.split("\x0c")
-                            for p_num, p_content in enumerate(att_pages[:8], start=1):
+                            for p_num, p_content in enumerate(att_pages, start=1):
                                 if p_content.strip():
-                                    course_chunks.insert(p_num - 1, {
-                                        "content": f"[USER ATTACHED FILE: {att_mat.title} (Page {p_num})]\n\n{p_content.strip()[:3500]}",
+                                    course_chunks.append({
+                                        "content": f"[USER ATTACHED FILE: {att_mat.title} (Page {p_num})]\n\n{p_content.strip()}",
                                         "metadata": {
                                             "material_id": str(att_mat.id),
                                             "page_number": p_num,
@@ -758,7 +758,7 @@ async def _generate_chat_response(
                                     })
                         else:
                             course_chunks.insert(0, {
-                                "content": f"[USER ATTACHED FILE: {att_mat.title}]\n\n{att_text[:5000]}",
+                                "content": f"[USER ATTACHED FILE: {att_mat.title}]\n\n{att_text}",
                                 "metadata": {
                                     "material_id": str(att_mat.id),
                                     "page_number": 1,
@@ -780,7 +780,7 @@ async def _generate_chat_response(
                     for vm in v_mats:
                         already_in = any(str(c.get("metadata", {}).get("material_id")) == str(vm.id) for c in course_chunks)
                         if not already_in and (vm.full_text or vm.content_preview):
-                            text_body = (vm.full_text or vm.content_preview or "")[:4000]
+                            text_body = vm.full_text or vm.content_preview or ""
                             course_chunks.insert(0, {
                                 "content": f"[TARGET VIVA STUDY MATERIAL] Document: {vm.title}\n\n{text_body}",
                                 "metadata": {

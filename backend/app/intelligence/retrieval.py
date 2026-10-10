@@ -170,7 +170,7 @@ class RetrievalOrchestrator:
 
                         for page_no, page_content in selected_pages:
                             # Avoid duplicate chunk
-                            chunk_preview = page_content[:3500]
+                            chunk_preview = page_content.strip()
                             local_chunks.append({
                                 "content": f"Document: {mat.title} (Page {page_no})\n\n{chunk_preview}",
                                 "metadata": {

@@ -150,7 +150,7 @@ async def generate_mind_map(
     if not material or not material.full_text:
         raise ValueError(f"Material {material_id} not found or has no text.")
 
-    doc_text = material.full_text[:80000]  # hard cap for context window
+    doc_text = material.full_text
     content_hash = _hash_text(material.full_text)
 
     response = await acompletion(

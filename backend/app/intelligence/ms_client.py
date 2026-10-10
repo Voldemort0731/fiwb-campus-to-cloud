@@ -94,7 +94,7 @@ class SupermemoryClient:
             if title:
                 clean_meta["title"] = title
             if description:
-                clean_meta["description"] = description[:500]
+                clean_meta["description"] = description
 
             payload: dict = {
                 "content": content,

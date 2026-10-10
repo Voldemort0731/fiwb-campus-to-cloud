@@ -1134,17 +1134,17 @@ async def _get_drive_file_content(service, file_id: str, mime_type: str = "") ->
                         ],
                         tier="flash"
                     )
-                    return resp["text"][:15000], raw_bytes
+                    return resp["text"], raw_bytes
                 except Exception as ve:
                     logger.error(f"Vision OCR error: {ve}")
                     return "[Image content could not be processed]", raw_bytes
             elif "google-apps" in mime_type:
                 try:
                     export = await asyncio.to_thread(lambda: service.files().export(fileId=file_id, mimeType="text/plain").execute())
-                    return export.decode("utf-8", errors="replace")[:10000], raw_bytes
+                    return export.decode("utf-8", errors="replace"), raw_bytes
                 except: return "", raw_bytes
             elif mime_type == "text/plain":
-                return raw_bytes.decode("utf-8", errors="replace")[:10000], raw_bytes
+                return raw_bytes.decode("utf-8", errors="replace"), raw_bytes
             else:
                 return "", raw_bytes
         except Exception as e:

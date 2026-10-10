@@ -190,39 +190,53 @@ class DriveSyncService:
                     new_mat.source_link = f"{os.getenv('BACKEND_URL', 'http://localhost:8002')}/profile/proxy/drive/{local_id}"
                     await db.commit()
 
-                # 4. Push to Memsapien — per-page chunks
+                # 4. Push to Supermemory — native file ingestion with per-page fallback
                 doc_title = meta.get('name', 'Untitled Document')
-                # Split on form-feed page boundaries
-                raw_pages = content.split("\x0c") if "\x0c" in content else [content]
-                pages = [p.strip() for p in raw_pages if p.strip()]
-                total_pages = len(pages)
-                any_ok = False
-                for pg_idx, pg_text in enumerate(pages):
-                    page_num = pg_idx + 1
-                    pg_title = f"{doc_title} (p.{page_num})" if total_pages > 1 else doc_title
-                    sm_resp = await self.ms_client.add_document(
-                        content=pg_text,
-                        metadata={
-                            "source": "google_drive",
-                            "type": "academic_material",
-                            "file_id": fid,
-                            "mime_type": meta.get('mimeType'),
-                            "user_id": self.user.email,
-                            "course": "Personal Google Drive",
-                            "material_id": str(local_id),
-                            "source_link": f"{os.getenv('BACKEND_URL', 'http://localhost:8002')}/profile/proxy/drive/{local_id}",
-                            "page_number": page_num,
-                            "total_pages": total_pages,
-                        },
+                sm_meta = {
+                    "source": "google_drive",
+                    "type": "academic_material",
+                    "file_id": fid,
+                    "mime_type": meta.get('mimeType'),
+                    "user_id": self.user.email,
+                    "course": "Personal Google Drive",
+                    "material_id": str(local_id),
+                    "source_link": f"{os.getenv('BACKEND_URL', 'http://localhost:8002')}/profile/proxy/drive/{local_id}",
+                }
+                sm_resp = None
+                if raw_bytes:
+                    sm_resp = await self.ms_client.upload_file(
+                        file_bytes=raw_bytes,
+                        filename=doc_title,
                         user_email=self.user.email,
-                        title=pg_title,
+                        metadata=sm_meta,
+                        title=doc_title,
+                        doc_id=f"mat_{local_id}"
                     )
-                    if sm_resp:
-                        any_ok = True
+                if not sm_resp:
+                    # Split on form-feed page boundaries
+                    raw_pages = content.split("\x0c") if "\x0c" in content else [content]
+                    pages = [p.strip() for p in raw_pages if p.strip()]
+                    total_pages = len(pages)
+                    any_ok = False
+                    for pg_idx, pg_text in enumerate(pages):
+                        page_num = pg_idx + 1
+                        pg_title = f"{doc_title} (p.{page_num})" if total_pages > 1 else doc_title
+                        page_meta = dict(sm_meta)
+                        page_meta.update({"page_number": page_num, "total_pages": total_pages})
+                        resp = await self.ms_client.add_document(
+                            content=pg_text,
+                            metadata=page_meta,
+                            user_email=self.user.email,
+                            title=pg_title,
+                        )
+                        if resp:
+                            any_ok = True
+                    if any_ok:
+                        sm_resp = True
 
-                if any_ok:
+                if sm_resp:
                     stats["success"] += 1
-                    logger.info(f"[Drive] Successfully synced to Memsapien: {meta.get('name')}")
+                    logger.info(f"[Drive] Successfully synced to Supermemory: {meta.get('name')}")
                 else:
                     logger.error(f"[Drive] Failed to index in Memsapien: {meta.get('name')}")
                     stats["failed"] += 1
