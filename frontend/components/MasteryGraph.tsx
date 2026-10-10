@@ -15,21 +15,22 @@ import {
 import '@xyflow/react/dist/style.css';
 import dagre from 'dagre';
 
-const dagreGraph = new dagre.graphlib.Graph();
-dagreGraph.setDefaultEdgeLabel(() => ({}));
-
 const nodeWidth = 200;
 const nodeHeight = 60;
 
 const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
-  dagreGraph.setGraph({ rankdir: direction });
+  const dagreGraph = new dagre.graphlib.Graph();
+  dagreGraph.setDefaultEdgeLabel(() => ({}));
+  dagreGraph.setGraph({ rankdir: direction, nodesep: 40, ranksep: 50 });
 
   nodes.forEach((node) => {
     dagreGraph.setNode(node.id, { width: nodeWidth, height: nodeHeight });
   });
 
   edges.forEach((edge) => {
-    dagreGraph.setEdge(edge.source, edge.target);
+    if (edge.source && edge.target) {
+      dagreGraph.setEdge(edge.source, edge.target);
+    }
   });
 
   dagre.layout(dagreGraph);
@@ -41,8 +42,8 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
       targetPosition: 'top',
       sourcePosition: 'bottom',
       position: {
-        x: nodeWithPosition.x - nodeWidth / 2,
-        y: nodeWithPosition.y - nodeHeight / 2,
+        x: nodeWithPosition ? nodeWithPosition.x - nodeWidth / 2 : 0,
+        y: nodeWithPosition ? nodeWithPosition.y - nodeHeight / 2 : 0,
       },
     };
   });
