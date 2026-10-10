@@ -9,6 +9,7 @@
     html, body { width: 100%; height: 100%; background: #111; overflow: hidden; }
 
     #viewer-container {
+      position: relative;
       width: 100%;
       height: 100%;
       overflow-y: auto;
@@ -188,6 +189,34 @@
       currentHighlightNodes = [];
     }
 
+    function findFuzzyMatch(fullText, searchStr) {
+      if (!fullText || !searchStr) return null;
+      const clean = searchStr.replace(/[#*_`\n\r\t]/g, " ").replace(/\s+/g, " ").trim();
+      if (!clean) return null;
+
+      // 1. Exact case-insensitive substring
+      let idx = fullText.toLowerCase().indexOf(clean.toLowerCase());
+      if (idx !== -1) return { start: idx, length: clean.length };
+
+      // 2. Prefix substring (first 30-35 chars)
+      if (clean.length > 25) {
+        const sub = clean.slice(0, 30);
+        idx = fullText.toLowerCase().indexOf(sub.toLowerCase());
+        if (idx !== -1) return { start: idx, length: sub.length };
+      }
+
+      // 3. Multi-word phrase chunks (3 to 5 words)
+      const words = clean.split(/\s+/).filter(w => w.length > 3);
+      if (words.length >= 3) {
+        for (let i = 0; i <= words.length - 3; i++) {
+          const phrase = words.slice(i, i + 4).join(" ");
+          idx = fullText.toLowerCase().indexOf(phrase.toLowerCase());
+          if (idx !== -1) return { start: idx, length: phrase.length };
+        }
+      }
+      return null;
+    }
+
     // ── Text search + highlight using TreeWalker ─────────────────────────
     function highlightTextInContainer(textLayerDiv, searchText) {
       if (!searchText || !textLayerDiv) return false;
@@ -207,10 +236,11 @@
         fullText += node.textContent;
       }
 
-      const idx = fullText.indexOf(searchText);
-      if (idx === -1) return false;
+      const match = findFuzzyMatch(fullText, searchText);
+      if (!match) return false;
 
-      const endIdx = idx + searchText.length;
+      const idx = match.start;
+      const endIdx = match.start + match.length;
 
       // Find affected nodes
       for (const entry of nodes) {
@@ -223,12 +253,12 @@
         if (!parent) continue;
 
         const before = entry.node.textContent.slice(0, localStart);
-        const match = entry.node.textContent.slice(localStart, localEnd);
+        const matchText = entry.node.textContent.slice(localStart, localEnd);
         const after = entry.node.textContent.slice(localEnd);
 
         const mark = document.createElement('mark');
         mark.setAttribute('data-highlight', 'true');
-        mark.textContent = match;
+        mark.textContent = matchText;
         currentHighlightNodes.push(mark);
 
         const frag = document.createDocumentFragment();
@@ -241,12 +271,30 @@
       return currentHighlightNodes.length > 0;
     }
 
-    // ── Scroll to a page with offset ─────────────────────────────────────────────
+    // ── Accurate smooth scrolling without transformed layout displacement ──
+    function scrollToElement(el, align = 'center') {
+      if (!el || !container) return;
+      const elRect = el.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const offset = elRect.top - containerRect.top;
+
+      let targetScroll;
+      if (align === 'center') {
+        targetScroll = container.scrollTop + offset - (container.clientHeight / 2) + (elRect.height / 2);
+      } else {
+        targetScroll = container.scrollTop + offset - 24;
+      }
+
+      container.scrollTo({
+        top: Math.max(0, Math.round(targetScroll)),
+        behavior: 'smooth'
+      });
+    }
+
     function scrollToPage(pageNum) {
-      const pageBox = document.querySelector(`.page-box[data-page="${pageNum}"]`);
+      const pageBox = container.querySelector(`.page-box[data-page="${pageNum}"]`);
       if (pageBox) {
-        pageBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        container.scrollTop = Math.max(0, pageBox.offsetTop - 30);
+        scrollToElement(pageBox, 'top');
       }
     }
 
@@ -461,27 +509,46 @@
     // ── Scroll to passage after doc loads ────────────────────────────────
     async function scrollToPassage(passageId, pageNumber, highlightText) {
       clearHighlights();
-      const pNum = parseInt(pageNumber, 10) || 1;
+      let pNum = parseInt(pageNumber, 10) || 1;
       await renderPage(pNum);
-      scrollToPage(pNum);
 
-      setTimeout(() => {
-        const targetPageBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
-        if (!targetPageBox) return;
-        const targetWrapper = targetPageBox.querySelector('.page-wrapper');
-        if (!targetWrapper) return;
-
-        const textLayer = targetWrapper.querySelector('.textLayer');
+      let found = false;
+      const targetPageBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
+      if (targetPageBox) {
+        const textLayer = targetPageBox.querySelector('.textLayer');
         if (textLayer && highlightText) {
-          const found = highlightTextInContainer(textLayer, highlightText);
-          if (found && currentHighlightNodes.length > 0) {
-            currentHighlightNodes[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-            postToParent({ type: 'PASSAGE_READY', passageId });
-            return;
+          found = highlightTextInContainer(textLayer, highlightText);
+        }
+      }
+
+      // If highlight not found on pNum and highlightText is provided, scan other pages (e.g. for older citations)
+      if (!found && highlightText && pdfDoc) {
+        for (let checkPage = 1; checkPage <= pdfDoc.numPages; checkPage++) {
+          if (checkPage === pNum) continue;
+          await renderPage(checkPage);
+          const pb = container.querySelector(`.page-box[data-page="${checkPage}"]`);
+          if (pb) {
+            const tl = pb.querySelector('.textLayer');
+            if (tl && highlightTextInContainer(tl, highlightText)) {
+              pNum = checkPage;
+              found = true;
+              break;
+            }
           }
         }
-        postToParent({ type: 'PASSAGE_READY', passageId });
-      }, 200);
+      }
+
+      if (found && currentHighlightNodes.length > 0) {
+        setTimeout(() => {
+          scrollToElement(currentHighlightNodes[0], 'center');
+          postToParent({ type: 'PASSAGE_READY', passageId, pageNumber: pNum });
+          postToParent({ type: 'PAGE_VISIBLE', pageNumber: pNum });
+        }, 80);
+      } else {
+        scrollToPage(pNum);
+        postToParent({ type: 'PASSAGE_READY', passageId, pageNumber: pNum });
+        postToParent({ type: 'PAGE_VISIBLE', pageNumber: pNum });
+      }
     }
 
     // ── postMessage listener ──────────────────────────────────────────────
