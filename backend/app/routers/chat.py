@@ -40,6 +40,7 @@ class MessageSend(BaseModel):
     attachment_name: str = None
     image_base64: str = None
     viewer_context: dict = None  # {docId, pageNumber} snapshot from frontend
+    attached_material_id: Optional[int] = None
 
 
 class MessageRegenerate(BaseModel):
@@ -59,6 +60,16 @@ class FolderUpdate(BaseModel):
 class FolderMove(BaseModel):
     source_folder: str
     target_folder: Optional[str] # If empty, moves to root
+
+
+class StudentAssessmentCreate(BaseModel):
+    title: str
+    objective: str
+    course_id: Optional[int] = None
+    material_ids: List[int] = []
+    difficulty: str = "intermediate"
+    max_questions: int = 5
+    focus_areas: Optional[List[str]] = []
 
 
 # ── Threads ───────────────────────────────────────────────────────────────
@@ -245,6 +256,88 @@ async def get_messages(
 
 
 # ── Viva / Assignments ────────────────────────────────────────────────
+@router.post("/assignments/student/create")
+async def create_student_assessment(
+    body: StudentAssessmentCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a student self-assessment and launch the dedicated Viva thread immediately."""
+    from app.models.database import VivaAssessment, Material
+
+    # 1. Fetch selected materials if any
+    materials = []
+    if body.material_ids:
+        m_res = await db.execute(select(Material).where(Material.id.in_(body.material_ids)))
+        materials = m_res.scalars().all()
+
+    # 2. Determine course_id (from request or selected materials, otherwise fallback to 1)
+    course_id = body.course_id
+    if not course_id:
+        for m in materials:
+            if m.course_id:
+                course_id = m.course_id
+                break
+
+    config = {
+        "difficulty": body.difficulty,
+        "max_questions": body.max_questions,
+        "focus_areas": body.focus_areas or [],
+        "doc_ids": [m.id for m in materials],
+        "doc_titles": [m.title for m in materials],
+        "created_by": "student"
+    }
+
+    assessment = VivaAssessment(
+        professor_id=current_user.id,
+        course_id=course_id,
+        title=body.title.strip(),
+        objective=body.objective.strip(),
+        config_json=json.dumps(config),
+    )
+    db.add(assessment)
+    await db.commit()
+    await db.refresh(assessment)
+
+    # 3. Create dedicated viva thread
+    thread = ChatThread(
+        user_id=current_user.id,
+        title=f"Viva: {assessment.title}",
+        thread_type="viva",
+        viva_assessment_id=assessment.id
+    )
+    db.add(thread)
+    await db.commit()
+    await db.refresh(thread)
+
+    # 4. Assistant seeds opening Viva message
+    doc_titles = [m.title for m in materials]
+    docs_context = f" grounded in your study materials ({', '.join(doc_titles)})" if doc_titles else ""
+    focus_str = f" Focus areas: {', '.join(body.focus_areas)}." if body.focus_areas else ""
+
+    initial_prompt = (
+        f"Welcome to your AI Viva assessment on **{assessment.title}**! "
+        f"I will be evaluating your comprehension and critical thinking{docs_context} "
+        f"according to the objective: *{assessment.objective}*.{focus_str}\n\n"
+        f"**Difficulty Level**: {body.difficulty.capitalize()} • **Format**: Socratic Viva Voce\n\n"
+        f"Let's begin: Can you summarize the core foundational concepts and main principles of this topic in your own words?"
+    )
+
+    ai_msg = ChatMessage(
+        thread_id=thread.id,
+        role="assistant",
+        content=initial_prompt
+    )
+    db.add(ai_msg)
+    await db.commit()
+
+    return {
+        "assessment_id": assessment.id,
+        "thread_id": thread.id,
+        "title": thread.title
+    }
+
+
 @router.post("/assignments/{assessment_id}/start")
 async def start_viva_assessment(
     assessment_id: int,
@@ -290,34 +383,66 @@ async def list_assignments(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """List assessments available to the student."""
-    from app.models.database import VivaAssessment, Course, PerformanceMetric, Enrollment
+    """List assessments available to the student (both enrolled courses and student-created self assessments)."""
+    from app.models.database import VivaAssessment, Course, Enrollment, VivaResult
     
-    # Filter by student enrollment
-    res = await db.execute(
+    # 1. Enrolled course assessments (created by professors)
+    course_res = await db.execute(
         select(VivaAssessment, Course.name)
         .join(Course, VivaAssessment.course_id == Course.id)
         .join(Enrollment, Enrollment.course_id == Course.id)
-        .where(Enrollment.student_id == current_user.id)
+        .where(
+            Enrollment.student_id == current_user.id,
+            VivaAssessment.professor_id != current_user.id
+        )
     )
-    rows = res.all()
+    course_rows = course_res.all()
+    
+    # 2. Self-created assessments (by this student)
+    self_res = await db.execute(
+        select(VivaAssessment, Course.name)
+        .outerjoin(Course, VivaAssessment.course_id == Course.id)
+        .where(VivaAssessment.professor_id == current_user.id)
+        .order_by(VivaAssessment.created_at.desc())
+    )
+    self_rows = self_res.all()
+    
+    all_rows = [(ass, cname, True) for ass, cname in self_rows] + [(ass, cname, False) for ass, cname in course_rows]
     
     assignments = []
-    for ass, course_name in rows:
-        met_res = await db.execute(select(PerformanceMetric).where(
-            PerformanceMetric.user_id == current_user.id,
-            PerformanceMetric.metric_type == "viva_score",
-            PerformanceMetric.course_id == ass.course_id
-        ))
-        met = met_res.scalar_one_or_none()
-        
+    seen_ids = set()
+    for ass, course_name, is_self in all_rows:
+        if ass.id in seen_ids:
+            continue
+        seen_ids.add(ass.id)
+
+        # Check if student completed this assessment
+        vr_res = await db.execute(
+            select(VivaResult)
+            .where(
+                VivaResult.assessment_id == ass.id,
+                VivaResult.student_id == current_user.id
+            )
+            .order_by(VivaResult.created_at.desc())
+            .limit(1)
+        )
+        vr = vr_res.scalar_one_or_none()
+
+        cfg = json.loads(ass.config_json) if ass.config_json else {}
+
         assignments.append({
             "id": ass.id,
             "title": ass.title,
-            "course_name": course_name,
-            "objectives_count": len(ass.objective.split(',')),
-            "status": "completed" if met else "pending",
-            "score": met.value if met else None
+            "course_name": course_name or ("Self Assessment" if is_self else "General Course"),
+            "is_self": is_self,
+            "difficulty": cfg.get("difficulty", "intermediate"),
+            "doc_ids": cfg.get("doc_ids", []),
+            "doc_titles": cfg.get("doc_titles", []),
+            "objectives_count": len([x for x in ass.objective.split(',') if x.strip()]) if ass.objective else 1,
+            "objective": ass.objective,
+            "status": "completed" if vr else "pending",
+            "score": round(vr.grade) if vr else None,
+            "created_at": ass.created_at.isoformat()
         })
     return assignments
 
@@ -380,7 +505,16 @@ async def send_message(
     db.add(user_msg)
     await db.commit()
 
-    return await _generate_chat_response(body.thread_id, body.content, body.image_base64, current_user, db, user_msg.id, viewer_context=body.viewer_context)
+    return await _generate_chat_response(
+        body.thread_id,
+        body.content,
+        body.image_base64,
+        current_user,
+        db,
+        user_msg.id,
+        viewer_context=body.viewer_context,
+        attached_material_id=body.attached_material_id
+    )
 
 
 @router.post("/regenerate")
@@ -425,7 +559,16 @@ async def regenerate_message(
     return await _generate_chat_response(body.thread_id, body.new_content, None, current_user, db, body.message_id)
 
 
-async def _generate_chat_response(thread_id: int, content: str, image_base64: Optional[str], current_user: User, db: AsyncSession, user_msg_id: int, viewer_context: dict = None):
+async def _generate_chat_response(
+    thread_id: int,
+    content: str,
+    image_base64: Optional[str],
+    current_user: User,
+    db: AsyncSession,
+    user_msg_id: int,
+    viewer_context: dict = None,
+    attached_material_id: Optional[int] = None
+):
     """Internal helper to stream GPT response and handle memory synthesis."""
     # Fetch thread for context
     res = await db.execute(select(ChatThread).where(ChatThread.id == thread_id))
@@ -455,12 +598,28 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
             # ── Step 0: Check Thread Type ──────────────────────────────────
             is_viva = thread.thread_type == "viva"
             viva_objective = None
+            viva_target_doc_ids = []
             if is_viva and thread.viva_assessment_id:
                 from app.models.database import VivaAssessment
                 v_res = await db.execute(select(VivaAssessment).where(VivaAssessment.id == thread.viva_assessment_id))
                 v_ass = v_res.scalar_one_or_none()
                 if v_ass:
                     viva_objective = v_ass.objective
+                    if v_ass.config_json:
+                        try:
+                            _cfg = json.loads(v_ass.config_json)
+                            viva_target_doc_ids = _cfg.get("doc_ids", [])
+                            _diff = _cfg.get("difficulty")
+                            _focus = _cfg.get("focus_areas")
+                            extra_parts = []
+                            if _diff:
+                                extra_parts.append(f"Target Rigor: {_diff.capitalize()}")
+                            if _focus:
+                                extra_parts.append(f"Focus Areas: {', '.join(_focus) if isinstance(_focus, list) else _focus}")
+                            if extra_parts and viva_objective:
+                                viva_objective = f"{viva_objective}\n[Parameters: " + " | ".join(extra_parts) + "]"
+                        except Exception:
+                            pass
 
             # ── Step 1: Triage + retrieve context ──────────────────────────
             greetings = {"hello", "hi", "hey", "thanks", "thank you", "bye"}
@@ -564,7 +723,77 @@ async def _generate_chat_response(thread_id: int, content: str, image_base64: Op
 
             # Keep all chunks, even those lacking a database material_id (e.g. direct Supermemory uploads)
             raw_course_chunks = context.get("course_context", [])
-            course_chunks = raw_course_chunks
+            course_chunks = list(raw_course_chunks)
+
+            # ── Inject Attached Material from Chat Upload ───────────────────────
+            if attached_material_id:
+                try:
+                    att_res = await db.execute(
+                        select(Material).where(
+                            Material.id == attached_material_id, 
+                            Material.user_id == current_user.id
+                        )
+                    )
+                    att_mat = att_res.scalar_one_or_none()
+                    if att_mat:
+                        att_text = att_mat.full_text or att_mat.content_preview or ""
+                        backend_url = os.getenv("BACKEND_URL", "http://localhost:8002")
+                        att_link = att_mat.source_link or f"{backend_url}/profile/proxy/drive/{att_mat.id}"
+                        
+                        # If PDF pages separated by form feed \x0c
+                        if "\x0c" in att_text:
+                            att_pages = att_text.split("\x0c")
+                            for p_num, p_content in enumerate(att_pages[:8], start=1):
+                                if p_content.strip():
+                                    course_chunks.insert(p_num - 1, {
+                                        "content": f"[USER ATTACHED FILE: {att_mat.title} (Page {p_num})]\n\n{p_content.strip()[:3500]}",
+                                        "metadata": {
+                                            "material_id": str(att_mat.id),
+                                            "page_number": p_num,
+                                            "title": att_mat.title,
+                                            "type": "chat_upload",
+                                            "source": "chat_upload",
+                                            "source_link": att_link,
+                                        }
+                                    })
+                        else:
+                            course_chunks.insert(0, {
+                                "content": f"[USER ATTACHED FILE: {att_mat.title}]\n\n{att_text[:5000]}",
+                                "metadata": {
+                                    "material_id": str(att_mat.id),
+                                    "page_number": 1,
+                                    "title": att_mat.title,
+                                    "type": "chat_upload",
+                                    "source": "chat_upload",
+                                    "source_link": att_link,
+                                }
+                            })
+                        logger.info(f"[Chat] Injected attached file: {att_mat.title} (ID: {att_mat.id}) into prompt")
+                except Exception as e:
+                    logger.error(f"[Chat] Error injecting attached material {attached_material_id}: {e}")
+
+            # ── Inject Target Viva Materials ──────────────────────────────────
+            if is_viva and viva_target_doc_ids:
+                try:
+                    v_mats_res = await db.execute(select(Material).where(Material.id.in_(viva_target_doc_ids)))
+                    v_mats = v_mats_res.scalars().all()
+                    for vm in v_mats:
+                        already_in = any(str(c.get("metadata", {}).get("material_id")) == str(vm.id) for c in course_chunks)
+                        if not already_in and (vm.full_text or vm.content_preview):
+                            text_body = (vm.full_text or vm.content_preview or "")[:4000]
+                            course_chunks.insert(0, {
+                                "content": f"[TARGET VIVA STUDY MATERIAL] Document: {vm.title}\n\n{text_body}",
+                                "metadata": {
+                                    "material_id": str(vm.id),
+                                    "page_number": 1,
+                                    "title": vm.title,
+                                    "type": vm.material_type,
+                                    "source": vm.source,
+                                    "source_link": vm.source_link
+                                }
+                            })
+                except Exception as ve:
+                    logger.error(f"[Chat] Error injecting target viva materials: {ve}")
             
             # ── Inject exact Viewer Context ─────────────────────────────────────
             if viewer_context and viewer_context.get("docId") and viewer_context.get("pageNumber"):
@@ -860,74 +1089,97 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Upload a PDF/text file into the chat context and index to Memsapien per-page."""
+    """Upload a document into the chat context, store in DB, and index to Supermemory."""
     import io
     content_bytes = await file.read()
-    sm = get_ms_client()
-    indexed = False
-
-    if file.content_type == "application/pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(content_bytes))
-        pages = _split_pdf_pages(reader)
-        total_pages = len(pages)
-        for page in pages:
-            if not page["text"]:
-                continue
-            page_title = f"{file.filename} (p.{page['page_number']})" if total_pages > 1 else file.filename
-            await sm.add_document(
-                content=f"File: {file.filename}\nPage: {page['page_number']}\n\n{page['text'][:10000]}",
-                metadata={
-                    "type": "chat_upload",
-                    "file_name": file.filename,
-                    "thread_id": str(thread_id),
-                    "page_number": page["page_number"],
-                    "total_pages": total_pages,
-                },
-                user_email=current_user.email,
-                title=page_title,
-            )
-        indexed = total_pages > 0
-
-    elif file.content_type and file.content_type.startswith("text/"):
-        text_content = content_bytes.decode("utf-8", errors="replace")
-        if text_content.strip():
-            await sm.add_document(
-                content=f"File: {file.filename}\n\n{text_content[:10000]}",
-                metadata={
-                    "type": "chat_upload",
-                    "file_name": file.filename,
-                    "thread_id": str(thread_id),
-                    "page_number": 1,
-                    "total_pages": 1,
-                },
-                user_email=current_user.email,
-                title=file.filename,
-            )
-            indexed = True
-    else:
-        # Image or unsupported — single doc, no page metadata needed
-        await sm.add_document(
-            content=f"[Image file: {file.filename}]",
-            metadata={"type": "chat_upload", "file_name": file.filename, "thread_id": str(thread_id)},
-            user_email=current_user.email,
-            title=file.filename,
-        )
-        indexed = True
+    filename = file.filename or "uploaded_file"
+    mime_type = file.content_type or "application/octet-stream"
     
-    # NEW: Store binary content in local DB for autonomous viewing
+    # 1. Robust text extraction
+    extracted_text = ""
+    if mime_type == "application/pdf" or filename.lower().endswith(".pdf"):
+        from pypdf import PdfReader
+        try:
+            reader = PdfReader(io.BytesIO(content_bytes))
+            pages = _split_pdf_pages(reader)
+            extracted_text = "\x0c".join(p["text"] for p in pages if p.get("text"))
+        except Exception as e:
+            logger.error(f"[Chat Upload] PDF parse error: {e}")
+            extracted_text = ""
+    elif mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" or filename.lower().endswith(".docx"):
+        try:
+            import docx
+            doc = docx.Document(io.BytesIO(content_bytes))
+            extracted_text = "\n".join(para.text for para in doc.paragraphs)
+        except Exception as e:
+            logger.error(f"[Chat Upload] DOCX parse error: {e}")
+    elif mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation" or filename.lower().endswith(".pptx"):
+        try:
+            from pptx import Presentation
+            prs = Presentation(io.BytesIO(content_bytes))
+            text_runs = []
+            for slide in prs.slides:
+                for shape in slide.shapes:
+                    if hasattr(shape, "text"):
+                        text_runs.append(shape.text)
+                text_runs.append("\n")
+            extracted_text = "".join(text_runs)
+        except Exception as e:
+            logger.error(f"[Chat Upload] PPTX parse error: {e}")
+    elif mime_type.startswith("text/") or filename.lower().endswith((".txt", ".md", ".json", ".csv", ".py", ".js")):
+        extracted_text = content_bytes.decode("utf-8", errors="replace")
+    elif mime_type.startswith("image/"):
+        extracted_text = f"[Image attachment: {filename}]"
+    
+    preview = extracted_text[:500] if extracted_text else f"Chat uploaded file: {filename}"
+    backend_url = os.getenv("BACKEND_URL", "http://localhost:8002")
+
+    # 2. Store in local DB first to obtain real Material ID
     new_mat = Material(
         user_id=current_user.id,
-        title=file.filename,
+        title=filename,
         material_type="file",
         source="chat_upload",
         file_content=content_bytes,
-        mime_type=file.content_type or "application/octet-stream",
-        full_text=text_content if 'text_content' in locals() else None,
-        indexed_in_memsapien=indexed
+        mime_type=mime_type,
+        content_preview=preview,
+        full_text=extracted_text if extracted_text else None,
+        indexed_in_memsapien=False,
+        source_link=f"{backend_url}/profile/proxy/drive/0"
     )
     db.add(new_mat)
     await db.commit()
     await db.refresh(new_mat)
 
-    return {"ok": True, "filename": file.filename, "indexed": indexed, "material_id": new_mat.id}
+    new_mat.source_link = f"{backend_url}/profile/proxy/drive/{new_mat.id}"
+    await db.commit()
+
+    # 3. Index into Supermemory with containerTag user_{id} and material_id
+    sm = get_ms_client()
+    indexed = False
+    try:
+        sm_content = f"User Chat Uploaded Document: {filename}\n\n{extracted_text or 'Binary file content'}"
+        sm_meta = {
+            "source": "chat_upload",
+            "type": "chat_upload",
+            "file_name": filename,
+            "thread_id": str(thread_id),
+            "user_id": current_user.email,
+            "material_id": str(new_mat.id),
+            "source_link": new_mat.source_link,
+        }
+        sm_res = await sm.add_document(
+            content=sm_content,
+            metadata=sm_meta,
+            user_email=current_user.email,
+            title=filename,
+            container_tag=f"user_{current_user.id}"
+        )
+        if sm_res:
+            new_mat.indexed_in_memsapien = True
+            await db.commit()
+            indexed = True
+    except Exception as e:
+        logger.error(f"[Chat Upload] Supermemory indexing failed: {e}")
+
+    return {"ok": True, "filename": filename, "indexed": indexed, "material_id": new_mat.id}

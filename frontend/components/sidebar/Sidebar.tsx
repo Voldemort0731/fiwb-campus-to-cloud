@@ -134,6 +134,7 @@ export default function Sidebar({ collapsed, setCollapsed }: { collapsed: boolea
         { href: "/dashboard/courses", label: "My Courses" },
         { href: "/dashboard/progress", label: "Mastery Dashboard" },
         { href: "/dashboard/assignments", label: "Assignments" },
+        { href: "/dashboard/assignments/build", label: "Assessment Maker" },
         { href: "/profile", label: "Digital Twin" },
       ];
 

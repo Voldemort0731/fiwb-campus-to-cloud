@@ -2,11 +2,14 @@
 SQLAlchemy models and async DB initialization
 """
 import os
+from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy import String, Text, Float, Integer, DateTime, ForeignKey, Boolean, LargeBinary, select
 from datetime import datetime, timezone
 from typing import Optional, List
+
+load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./app.db")
 
@@ -170,14 +173,14 @@ class VivaAssessment(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     professor_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True)
-    course_id: Mapped[int] = mapped_column(Integer, ForeignKey("courses.id"), index=True)
+    course_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("courses.id"), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(255))
     objective: Mapped[str] = mapped_column(Text)
     config_json: Mapped[str] = mapped_column(Text) # Parameters like difficulty, duration, focus
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     professor: Mapped["User"] = relationship("User")
-    course: Mapped["Course"] = relationship("Course")
+    course: Mapped[Optional["Course"]] = relationship("Course")
 
 class VivaResult(Base):
     __tablename__ = "viva_results"

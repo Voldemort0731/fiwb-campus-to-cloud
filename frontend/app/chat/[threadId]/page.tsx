@@ -39,6 +39,7 @@ type ChatPayload = {
   attachment_name?: string;
   image_base64?: string;
   viewer_context?: ReturnType<typeof getViewerContextSnapshot>;
+  attached_material_id?: number;
 };
 
 type MindMapResponse = {
@@ -272,6 +273,10 @@ export default function ChatThread({ params }: { params: Promise<{ threadId: str
     if (!content && !file && !quotedText) return;
     if (streaming) return;
 
+    if (!content && file) {
+      content = `Please analyze and explain the attached document: ${file.name}`;
+    }
+
     // --- PART 5: Snapshot viewer context at send time ---
     const viewerCtx = getViewerContextSnapshot();
     const shouldInjectContext = !!viewerCtx;
@@ -318,24 +323,37 @@ export default function ChatThread({ params }: { params: Promise<{ threadId: str
     setIntent(null);
 
     // Upload file if present
+    let attachedMaterialId: number | undefined = undefined;
     if (currentFile) {
-
       const fd = new FormData();
       fd.append("thread_id", activeThreadId);
       fd.append("file", currentFile);
       try {
-        const token = JSON.parse(localStorage.getItem("fiwb-auth") || "{}")?.state?.token;
-        await fetch(`${process.env.NEXT_PUBLIC_API_URL}/chat/upload`, {
+        const token = typeof window !== "undefined" ? localStorage.getItem("auth-token") : null;
+        const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
+        const upRes = await fetch(`${backendUrl}/chat/upload`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
           body: fd,
         });
-      } catch {}
+        if (upRes.ok) {
+          const upData = await upRes.json();
+          if (upData.material_id) {
+            attachedMaterialId = upData.material_id;
+          }
+        }
+      } catch (uploadErr) {
+        console.error("Chat upload failed:", uploadErr);
+      }
     }
 
     // Stream response
     try {
-      const payload: ChatPayload = { thread_id: parseInt(activeThreadId), content };
+      const payload: ChatPayload = { 
+        thread_id: parseInt(activeThreadId), 
+        content,
+        attached_material_id: attachedMaterialId,
+      };
       if (currentFile) {
         payload.attachment_name = currentFile.name;
       }

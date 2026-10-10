@@ -136,40 +136,54 @@ class SupermemoryClient:
             logger.error(f"[SM] add_document error: {e}")
             return None
 
-    async def search(self, query: str, limit: int = 10, container_tag: str = None, user_id: str = "anonymous", filters: dict = None):
-        """Search Supermemory V4 and return raw results. `filters` is accepted for backwards compat but ignored (V4 uses containerTag scoping)."""
+    async def search(
+        self, 
+        query: str, 
+        limit: int = 10, 
+        container_tag: str = None, 
+        user_id: str = "anonymous", 
+        filters: dict = None,
+        container_tags: list = None
+    ):
+        """Search Supermemory using V3 search for multi-container scoping."""
         if not get_supermemory_api_key():
             return {"results": []}
 
         try:
             final_query = query.strip() if query and query.strip() else "*"
-            payload = {
+            payload: dict = {
                 "q": final_query, 
-                "limit": limit,
-                "searchMode": "hybrid" 
+                "limit": limit
             }
+            tags = []
             if container_tag:
-                payload["containerTag"] = self._sanitize_tag(container_tag)
+                tags.append(self._sanitize_tag(container_tag))
+            if container_tags:
+                for t in container_tags:
+                    sanitized = self._sanitize_tag(t)
+                    if sanitized and sanitized not in tags:
+                        tags.append(sanitized)
+            if tags:
+                payload["containerTags"] = tags
 
             start_time = time.time()
             response = await self.client.post(
-                f"{self.base_url}/v4/search", json=payload, headers=self._get_auth_headers()
+                f"{self.base_url}/v3/search", json=payload, headers=self._get_auth_headers()
             )
             latency = (time.time() - start_time) * 1000
 
             if response.status_code == 401:
                 logger.error("[SM] 401 Unauthorized on search — check SUPERMEMORY_API_KEY")
-                add_log("Supermemory", "POST", "/v4/search", payload, "Unauthorized", latency, response.status_code)
+                add_log("Supermemory", "POST", "/v3/search", payload, "Unauthorized", latency, response.status_code)
                 return {"results": []}
 
             if response.status_code != 200:
                 logger.warning(f"[SM] Search {response.status_code}: {response.text[:200]}")
-                add_log("Supermemory", "POST", "/v4/search", payload, response.text, latency, response.status_code)
+                add_log("Supermemory", "POST", "/v3/search", payload, response.text, latency, response.status_code)
                 return {"results": []}
 
             data = response.json()
-            add_log("Supermemory", "POST", "/v4/search", payload, data, latency, response.status_code)
-            # Supermemory V4 response structure is { results: [...], timing: ..., total: ... }
+            add_log("Supermemory", "POST", "/v3/search", payload, data, latency, response.status_code)
             return data
         except Exception as e:
             logger.error(f"[SM] Search error: {e}")
@@ -182,9 +196,6 @@ class SupermemoryClient:
             return False
             
         try:
-            # Note: Supermemory might have a different delete endpoint, 
-            # for now we'll keep the interface but check documentation if needed.
-            # Assuming standard DELETE /v3/documents/{id}
             response = await self.client.delete(f"{self.base_url}/v3/documents/{document_id}", headers=self._get_auth_headers())
             return response.status_code == 200
         except Exception as e:
@@ -197,8 +208,6 @@ class SupermemoryClient:
             return
             
         try:
-            # This would require filtering which Supermemory supports in /v4/search
-            # For now, we'll leave it as a placeholder or implement if filters are clear
             logger.info(f"[SM] delete_message_memories placeholder for message_id {message_id}")
         except Exception as e:
             logger.error(f"[SM] Error deleting message memories: {e}")
@@ -208,36 +217,68 @@ class SupermemoryClient:
         return self.flatten_sm(res)
 
     def flatten_sm(self, res):
-        """Flatten Supermemory results into chunks with parent metadata."""
+        """Flatten Supermemory results (V3 or V4) into chunks with parent metadata."""
         if not res or not isinstance(res, dict):
             return []
         
         all_chunks = []
         for item in res.get("results", []):
-            # Supermemory results can have 'memory' or 'chunk'
-            content = item.get("memory") or item.get("chunk") or ""
-            if not content:
-                continue
-            content = clean_pdf_math_text(content)
-                
-            meta = item.get("metadata") or {}
-            if not isinstance(meta, dict):
-                meta = {}
-            # Map Supermemory 'id' to 'documentId' for compatibility
-            chunk_meta = dict(meta)
-            chunk_meta["documentId"] = item.get("id")
-            
-            # 🚀 SANITY CHECK: Softened binary filter
-            if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
-                continue
-            
-            sample = content[:500]
-            if sample:
-                printable_count = sum(1 for c in sample if c.isprintable() or c.isspace())
-                if (printable_count / len(sample)) < 0.3:
+            doc_meta = item.get("metadata") or {}
+            if not isinstance(doc_meta, dict):
+                doc_meta = {}
+            doc_id = item.get("documentId") or item.get("id")
+            doc_title = item.get("title") or doc_meta.get("title") or doc_meta.get("file_name")
+
+            # ── V3 structure: each document has a 'chunks' array ──
+            if "chunks" in item and isinstance(item["chunks"], list):
+                for chunk_item in item["chunks"]:
+                    content = chunk_item.get("content") or ""
+                    if not content:
+                        continue
+                    content = clean_pdf_math_text(content)
+
+                    # Softened binary filter
+                    if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
+                        continue
+                    sample = content[:500]
+                    if sample:
+                        printable_count = sum(1 for c in sample if c.isprintable() or c.isspace())
+                        if (printable_count / len(sample)) < 0.3:
+                            continue
+
+                    chunk_meta = dict(doc_meta)
+                    chunk_meta["documentId"] = doc_id
+                    if doc_title:
+                        chunk_meta.setdefault("title", doc_title)
+                        chunk_meta.setdefault("file_name", doc_title)
+                    if "page_number" in chunk_item:
+                        chunk_meta["page_number"] = chunk_item["page_number"]
+                    if isinstance(chunk_item.get("metadata"), dict):
+                        chunk_meta.update(chunk_item["metadata"])
+
+                    all_chunks.append({"content": content, "metadata": chunk_meta})
+
+            # ── V4 structure / single chunk ──
+            else:
+                content = item.get("memory") or item.get("chunk") or ""
+                if not content:
                     continue
-            
-            all_chunks.append({"content": content, "metadata": chunk_meta})
+                content = clean_pdf_math_text(content)
+                if any(x in content for x in ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x07\x08"]):
+                    continue
+                sample = content[:500]
+                if sample:
+                    printable_count = sum(1 for c in sample if c.isprintable() or c.isspace())
+                    if (printable_count / len(sample)) < 0.3:
+                        continue
+
+                chunk_meta = dict(doc_meta)
+                chunk_meta["documentId"] = doc_id
+                if doc_title:
+                    chunk_meta.setdefault("title", doc_title)
+                    chunk_meta.setdefault("file_name", doc_title)
+
+                all_chunks.append({"content": content, "metadata": chunk_meta})
                 
         return all_chunks
 
