@@ -167,7 +167,7 @@ async def manual_upload(
     except Exception as e:
         logger.error(f"Failed to index manual upload in SM: {e}")
         
-    return {"id": new_mat.id, "title": filename, "indexed": new_mat.indexed_in_memsapien}
+    return {"id": new_mat.id, "material_id": new_mat.id, "title": filename, "indexed": new_mat.indexed_in_memsapien}
 
 
 

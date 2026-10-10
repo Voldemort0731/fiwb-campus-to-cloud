@@ -169,7 +169,7 @@ export default function ProfilePage() {
   const tabs = [
     { id: "profile", label: "Digital Twin" },
     { id: "courses", label: `Courses${courses.length ? ` (${courses.length})` : ""}` },
-    { id: "documents", label: `Documents${syncedMaterials.length ? ` (${syncedMaterials.length})` : ""}` },
+    { id: "documents", label: `Documents${materials.length ? ` (${materials.length})` : ""}` },
     { id: "uploads", label: `Uploads${manualUploads.length ? ` (${manualUploads.length})` : ""}` },
   ] as const;
 
@@ -305,21 +305,33 @@ export default function ProfilePage() {
 
         {activeTab === "documents" && (
           <div className="fade-in" style={{ maxWidth: 1000 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
-              {syncedMaterials.map((mat: any) => (
-                <div key={mat.id} className="glass hover-lift" onClick={() => openMaterial(mat)} style={{ padding: 20, borderRadius: 12, cursor: "pointer", display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
-                    <div style={{ width: 44, height: 44, borderRadius: 10, background: "rgba(6, 182, 212, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>
-                      {mat.type === "folder" ? "📁" : "📄"}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mat.title}</div>
-                      <span className="tag tag-cyan" style={{ fontSize: 9 }}>{mat.source}</span>
+            {materials.length > 0 ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
+                {materials.map((mat: any) => (
+                  <div key={mat.id} className="glass hover-lift" onClick={() => openMaterial(mat)} style={{ padding: 20, borderRadius: 12, cursor: "pointer", display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
+                      <div style={{ width: 44, height: 44, borderRadius: 10, background: "rgba(6, 182, 212, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>
+                        {getMimeEmoji(mat)}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mat.title}</div>
+                        <span className={mat.source === "manual_upload" ? "tag tag-purple" : "tag tag-cyan"} style={{ fontSize: 9 }}>
+                          {mat.source === "manual_upload" ? "uploaded" : mat.source}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="glass" style={{ padding: "48px 32px", textAlign: "center", borderRadius: 16 }}>
+                <p style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>No documents in your Neural Knowledge Base yet</p>
+                <p style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 20 }}>Upload your syllabi, PDFs, or lecture slides to enable deep AI grounding.</p>
+                <button onClick={() => setActiveTab("uploads")} className="btn-primary" style={{ padding: "10px 20px" }}>
+                  Go to Uploads
+                </button>
+              </div>
+            )}
           </div>
         )}
 
