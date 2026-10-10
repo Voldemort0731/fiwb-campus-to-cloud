@@ -34,27 +34,20 @@ router = APIRouter()
 async def test_upload():
     return {"status": "ok", "message": "Integrations router is reachable"}
 
-async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str, filename: str = "") -> str:
-    """Helper to extract text from raw bytes based on mime type or file extension for uploads."""
+async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str) -> str:
+    """Helper to extract text from raw bytes based on mime type for manual uploads."""
     try:
-        ext = (filename.split(".")[-1].lower() if "." in filename else "")
-        is_pdf = mime_type == "application/pdf" or ext == "pdf"
-        is_docx = "word" in mime_type or ext in ("docx", "doc")
-        is_pptx = "presentation" in mime_type or "powerpoint" in mime_type or ext in ("pptx", "ppt")
-        is_text = mime_type.startswith("text/") or ext in ("txt", "md", "csv", "json", "py", "html")
-        is_image = mime_type.startswith("image/") or ext in ("jpg", "jpeg", "png", "webp", "gif")
-
-        if is_pdf:
+        if mime_type == "application/pdf":
             from pypdf import PdfReader
             reader = PdfReader(io.BytesIO(raw_bytes))
             text = "\x0c".join(p.extract_text() or "" for p in reader.pages)
             return text
-        elif is_docx:
+        elif mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             import docx
             doc = docx.Document(io.BytesIO(raw_bytes))
             text = "\n".join(para.text for para in doc.paragraphs if para.text)
             return text
-        elif is_pptx:
+        elif mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
             from pptx import Presentation
             prs = Presentation(io.BytesIO(raw_bytes))
             text_runs = []
@@ -71,11 +64,12 @@ async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str, filename: s
                 if slide_texts:
                     text_runs.append(f"[Slide {slide_num}]\n" + "\n".join(slide_texts))
             return "\n\n".join(text_runs)
-        elif is_image:
+        elif mime_type.startswith("image/"):
             try:
                 b64 = base64.b64encode(raw_bytes).decode("utf-8")
                 from app.services.openai_service import unified_completion
                 
+                # Build messages for vision
                 messages = [
                     {
                         "role": "user",
@@ -89,14 +83,15 @@ async def _extract_text_from_bytes(raw_bytes: bytes, mime_type: str, filename: s
                     }
                 ]
                 
+                # Use unified completion (LiteLLM handles vision for Gemini/GPT-4o)
                 resp = await unified_completion(messages, tier="pro")
                 return resp["text"]
             except Exception as e:
                 logger.error(f"Manual vision OCR error: {e}")
                 return "[Image content could not be processed]"
-        elif is_text:
+        elif mime_type == "text/plain" or mime_type.startswith("text/"):
             return raw_bytes.decode("utf-8", errors="replace")
-        return raw_bytes.decode("utf-8", errors="ignore")
+        return ""
     except Exception as e:
         logger.error(f"Manual text extraction failed: {e}")
         return ""
@@ -115,7 +110,7 @@ async def manual_upload(
     mime_type = file.content_type or "application/octet-stream"
     
     # 2. Extract text
-    content = await _extract_text_from_bytes(file_bytes, mime_type, filename=filename)
+    content = await _extract_text_from_bytes(file_bytes, mime_type)
     preview = content[:500] if content else f"Manually uploaded file: {filename}"
     
     # 3. Save to local DB
@@ -140,32 +135,29 @@ async def manual_upload(
     new_mat.source_link = f"{backend_url}/profile/proxy/drive/{new_mat.id}"
     await db.commit()
     
-    # 4. Index in Supermemory with actual text content for searchability & visibility
+    # 4. Index in Supermemory (upload native file binary for full multi-page parsing)
     try:
         sm = get_ms_client()
         sm_meta = {
             "source": "manual_upload",
-            "type": "academic_material",
+            "type": "user_upload",
             "user_id": current_user.email,
-            "user_email": current_user.email,
             "material_id": str(new_mat.id),
-            "source_link": new_mat.source_link,
-            "title": filename,
+            "source_link": new_mat.source_link
         }
-        if content and content.strip():
+        sm_res = await sm.upload_file(
+            file_bytes=file_bytes,
+            filename=filename,
+            user_email=current_user.email,
+            metadata=sm_meta,
+            title=filename,
+            doc_id=f"mat_{new_mat.id}"
+        )
+        if not sm_res and content:
             sm_res = await sm.add_document(
                 content=f"User Uploaded Document: {filename}\n\n{content}",
                 metadata=sm_meta,
                 user_email=current_user.email,
-                title=filename,
-                doc_id=f"mat_{new_mat.id}"
-            )
-        else:
-            sm_res = await sm.upload_file(
-                file_bytes=file_bytes,
-                filename=filename,
-                user_email=current_user.email,
-                metadata=sm_meta,
                 title=filename,
                 doc_id=f"mat_{new_mat.id}"
             )
@@ -175,7 +167,7 @@ async def manual_upload(
     except Exception as e:
         logger.error(f"Failed to index manual upload in SM: {e}")
         
-    return {"id": new_mat.id, "material_id": new_mat.id, "title": filename, "indexed": new_mat.indexed_in_memsapien}
+    return {"id": new_mat.id, "title": filename, "indexed": new_mat.indexed_in_memsapien}
 
 
 

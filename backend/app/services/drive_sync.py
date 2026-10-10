@@ -203,7 +203,17 @@ class DriveSyncService:
                     "source_link": f"{os.getenv('BACKEND_URL', 'http://localhost:8002')}/profile/proxy/drive/{local_id}",
                 }
                 sm_resp = None
-                if content and content.strip():
+                if raw_bytes:
+                    sm_resp = await self.ms_client.upload_file(
+                        file_bytes=raw_bytes,
+                        filename=doc_title,
+                        user_email=self.user.email,
+                        metadata=sm_meta,
+                        title=doc_title,
+                        doc_id=f"mat_{local_id}"
+                    )
+                if not sm_resp:
+                    # Split on form-feed page boundaries
                     raw_pages = content.split("\x0c") if "\x0c" in content else [content]
                     pages = [p.strip() for p in raw_pages if p.strip()]
                     total_pages = len(pages)
@@ -218,21 +228,11 @@ class DriveSyncService:
                             metadata=page_meta,
                             user_email=self.user.email,
                             title=pg_title,
-                            doc_id=f"mat_{local_id}_p{page_num}" if total_pages > 1 else f"mat_{local_id}"
                         )
                         if resp:
                             any_ok = True
                     if any_ok:
                         sm_resp = True
-                elif raw_bytes:
-                    sm_resp = await self.ms_client.upload_file(
-                        file_bytes=raw_bytes,
-                        filename=doc_title,
-                        user_email=self.user.email,
-                        metadata=sm_meta,
-                        title=doc_title,
-                        doc_id=f"mat_{local_id}"
-                    )
 
                 if sm_resp:
                     stats["success"] += 1

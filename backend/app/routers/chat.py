@@ -1104,21 +1104,21 @@ async def upload_file(
             "material_id": str(new_mat.id),
             "source_link": new_mat.source_link,
         }
-        # Primary: add the actual extracted text content to Supermemory so full text is indexed and visible
-        if extracted_text and extracted_text.strip():
+        # Try native file binary ingestion first (Supermemory parses all pages up to 50MB)
+        sm_res = await sm.upload_file(
+            file_bytes=content_bytes,
+            filename=filename,
+            user_email=current_user.email,
+            metadata=sm_meta,
+            title=filename,
+            doc_id=f"mat_{new_mat.id}",
+        )
+        # Fallback to text document endpoint if file upload is unsupported or failed
+        if not sm_res and extracted_text:
             sm_res = await sm.add_document(
                 content=f"User Chat Uploaded Document: {filename}\n\n{extracted_text}",
                 metadata=sm_meta,
                 user_email=current_user.email,
-                title=filename,
-                doc_id=f"mat_{new_mat.id}",
-            )
-        else:
-            sm_res = await sm.upload_file(
-                file_bytes=content_bytes,
-                filename=filename,
-                user_email=current_user.email,
-                metadata=sm_meta,
                 title=filename,
                 doc_id=f"mat_{new_mat.id}",
             )
