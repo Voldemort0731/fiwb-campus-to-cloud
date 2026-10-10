@@ -192,6 +192,68 @@ class RetrievalOrchestrator:
             except Exception as e:
                 logger.error(f"[Retrieval] Local material dual-grounding error: {e}")
 
+        # Resolve accurate page numbers for all document chunks using material text
+        try:
+            mat_ids_to_fetch = set()
+            for c in chunks:
+                m_meta = c.get("metadata", {})
+                mid = m_meta.get("material_id")
+                p_no = m_meta.get("page_number")
+                if mid and (p_no is None or p_no == 1):
+                    try:
+                        mat_ids_to_fetch.add(int(mid))
+                    except (ValueError, TypeError):
+                        pass
+
+            if mat_ids_to_fetch:
+                async with AsyncSessionLocal() as db:
+                    m_records = await db.execute(select(Material).where(Material.id.in_(mat_ids_to_fetch)))
+                    m_map = {m.id: m for m in m_records.scalars().all()}
+
+                    for c in chunks:
+                        m_meta = c.get("metadata", {})
+                        mid_raw = m_meta.get("material_id")
+                        if not mid_raw:
+                            continue
+                        try:
+                            mid_int = int(mid_raw)
+                        except (ValueError, TypeError):
+                            continue
+
+                        mat_obj = m_map.get(mid_int)
+                        if not mat_obj or not mat_obj.full_text or "\x0c" not in mat_obj.full_text:
+                            continue
+
+                        doc_pages = [p.lower() for p in mat_obj.full_text.split("\x0c")]
+                        content_txt = c.get("content", "")
+                        
+                        # 1. Exact phrase/line matching
+                        lines = [l.strip().lower() for l in content_txt.split("\n") if len(l.strip()) > 15]
+                        matched_page = None
+                        for line in lines:
+                            search_snippet = line[:35]
+                            for p_idx, p_str in enumerate(doc_pages):
+                                if search_snippet in p_str:
+                                    matched_page = p_idx + 1
+                                    break
+                            if matched_page:
+                                break
+
+                        # 2. Token overlap fallback
+                        if not matched_page:
+                            tokens = [w for w in re.split(r'\W+', content_txt.lower()) if len(w) > 4]
+                            if tokens:
+                                scores = [sum(1 for t in tokens if t in p_str) for p_str in doc_pages]
+                                best_score = max(scores) if scores else 0
+                                if best_score > 3:
+                                    matched_page = scores.index(best_score) + 1
+
+                        if matched_page:
+                            m_meta["page_number"] = matched_page
+                            logger.info(f"[Retrieval] Stamped detected Page {matched_page} for {mat_obj.title} chunk")
+        except Exception as pe:
+            logger.error(f"[Retrieval] Page resolution error: {pe}")
+
         context_data = {
             "course_context":    chunks,
             "assistant_knowledge": [],

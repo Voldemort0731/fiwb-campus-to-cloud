@@ -245,11 +245,68 @@
     function scrollToPage(pageNum) {
       const pageBox = document.querySelector(`.page-box[data-page="${pageNum}"]`);
       if (pageBox) {
-        pageBox.scrollIntoView({ behavior: 'auto', block: 'start' });
-        container.scrollTop -= 70;
+        pageBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        container.scrollTop = Math.max(0, pageBox.offsetTop - 30);
       }
     }
 
+    const renderedPages = new Set();
+    const renderingPages = new Set();
+
+    async function renderPage(pageNum) {
+      if (!pdfDoc || pageNum < 1 || pageNum > pdfDoc.numPages) return;
+      if (renderedPages.has(pageNum) || renderingPages.has(pageNum)) return;
+      renderingPages.add(pageNum);
+
+      try {
+        const pageBox = container.querySelector(`.page-box[data-page="${pageNum}"]`);
+        if (!pageBox) return;
+        const wrapper = pageBox.querySelector('.page-wrapper');
+        if (!wrapper) return;
+
+        const page = await pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 2.0 });
+
+        wrapper.dataset.originalWidth = viewport.width;
+        wrapper.dataset.originalHeight = viewport.height;
+        wrapper.style.width = viewport.width + 'px';
+        wrapper.style.height = viewport.height + 'px';
+
+        const scaledWidth = viewport.width * currentZoomLevel;
+        const scaledHeight = viewport.height * currentZoomLevel;
+        pageBox.style.width = scaledWidth + 'px';
+        pageBox.style.height = scaledHeight + 'px';
+
+        const canvas = wrapper.querySelector('canvas');
+        if (canvas && !canvas.dataset.rendered) {
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          canvas.dataset.rendered = 'true';
+        }
+
+        const textLayerDiv = wrapper.querySelector('.textLayer');
+        if (textLayerDiv && !textLayerDiv.dataset.rendered) {
+          textLayerDiv.style.width = viewport.width + 'px';
+          textLayerDiv.style.height = viewport.height + 'px';
+          const textContent = await page.getTextContent();
+          const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: textContent,
+            container: textLayerDiv,
+            viewport,
+          });
+          await textLayer.render();
+          textLayerDiv.dataset.rendered = 'true';
+        }
+
+        renderedPages.add(pageNum);
+      } catch (err) {
+        console.error(`[Viewer] Failed to render page ${pageNum}:`, err);
+      } finally {
+        renderingPages.delete(pageNum);
+      }
+    }
 
     // ── Page IntersectionObserver ──────────────────────────────────────────────────
     function initPageObserver() {
@@ -259,16 +316,20 @@
         for (const entry of entries) {
           if (entry.isIntersecting) {
             const pg = parseInt(entry.target.dataset.page, 10);
+            renderPage(pg);
+            if (pg > 1) renderPage(pg - 1);
+            if (pg < (pdfDoc?.numPages || 0)) renderPage(pg + 1);
+
             if (pg === currentPage) continue;
 
             clearTimeout(pageVisibleTimeout);
             pageVisibleTimeout = setTimeout(() => {
               currentPage = pg;
               postToParent({ type: 'PAGE_VISIBLE', pageNumber: pg });
-            }, 300);
+            }, 250);
           }
         }
-      }, { root: container, rootMargin: "-49% 0px -49% 0px", threshold: 0 });
+      }, { root: container, rootMargin: "400px 0px 400px 0px", threshold: 0 });
 
       // Observe page-boxes (they hold layout space, unlike absolute page-wrappers)
       container.querySelectorAll('.page-box').forEach(el => {
@@ -338,48 +399,40 @@
       container.innerHTML = ''; // clear loading
       const totalPages = pdfDoc.numPages;
 
-      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-        const page = await pdfDoc.getPage(pageNum);
-        // Render at high quality (2.0 scale) and scale down via CSS for sharpness
-        const viewport = page.getViewport({ scale: 2.0 });
+      // Read initial page from URL param: ?page=32 or default to 1
+      const params = new URLSearchParams(window.location.search);
+      let targetPage = parseInt(params.get('page') || '1', 10);
+      if (isNaN(targetPage) || targetPage < 1 || targetPage > totalPages) {
+        targetPage = 1;
+      }
 
+      // Fetch page 1 to get baseline aspect ratio
+      const firstPage = await pdfDoc.getPage(1);
+      const defaultViewport = firstPage.getViewport({ scale: 2.0 });
+
+      // Build all pageBox skeletons immediately so the full document height exists in DOM
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
         const pageBox = document.createElement('div');
         pageBox.className = 'page-box';
-        // Initial size set to unscaled; will be corrected by applyZoom after render
-        pageBox.style.width = viewport.width + 'px';
-        pageBox.style.height = viewport.height + 'px';
-
-        // Page-box gets the data-page attribute for scroll + IntersectionObserver targeting
         pageBox.dataset.page = pageNum;
+        pageBox.style.width = defaultViewport.width + 'px';
+        pageBox.style.height = defaultViewport.height + 'px';
 
         const wrapper = document.createElement('div');
         wrapper.className = 'page-wrapper';
-        wrapper.dataset.originalWidth = viewport.width;
-        wrapper.dataset.originalHeight = viewport.height;
-        wrapper.style.width = viewport.width + 'px';
-        wrapper.style.height = viewport.height + 'px';
+        wrapper.dataset.originalWidth = defaultViewport.width;
+        wrapper.dataset.originalHeight = defaultViewport.height;
+        wrapper.style.width = defaultViewport.width + 'px';
+        wrapper.style.height = defaultViewport.height + 'px';
         wrapper.style.transformOrigin = 'top left';
 
-        // Page sentinel for IntersectionObserver
-        const sentinel = document.createElement('div');
-        sentinel.className = 'page-sentinel';
-        sentinel.dataset.page = pageNum;
-        wrapper.appendChild(sentinel);
-
-        // Canvas
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
         wrapper.appendChild(canvas);
 
-        // Text layer
         const textLayerDiv = document.createElement('div');
         textLayerDiv.className = 'textLayer';
-        textLayerDiv.style.width = viewport.width + 'px';
-        textLayerDiv.style.height = viewport.height + 'px';
         wrapper.appendChild(textLayerDiv);
 
-        // Page Number Overlay Badge
         const badge = document.createElement('div');
         badge.className = 'page-number-badge';
         badge.textContent = `Page ${pageNum}`;
@@ -387,34 +440,33 @@
 
         pageBox.appendChild(wrapper);
         container.appendChild(pageBox);
-
-        // Render page
-        const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport }).promise;
-
-        // Render text layer
-        const textContent = await page.getTextContent();
-        const textLayer = new pdfjsLib.TextLayer({
-          textContentSource: textContent,
-          container: textLayerDiv,
-          viewport,
-        });
-        await textLayer.render();
       }
 
+      updateLayoutToFitWidth();
       initPageObserver();
-      setTimeout(updateLayoutToFitWidth, 50);
-      postToParent({ type: 'VIEWER_READY' });
+
+      // Render target page immediately
+      await renderPage(targetPage);
+      if (targetPage > 1 && targetPage <= totalPages) {
+        scrollToPage(targetPage);
+      }
+
+      postToParent({ type: 'VIEWER_READY', totalPages, initialPage: targetPage });
+
+      // Render adjacent pages in background
+      if (targetPage > 1) renderPage(targetPage - 1);
+      if (targetPage < totalPages) renderPage(targetPage + 1);
     }
 
     // ── Scroll to passage after doc loads ────────────────────────────────
     async function scrollToPassage(passageId, pageNumber, highlightText) {
       clearHighlights();
-      scrollToPage(pageNumber);
+      const pNum = parseInt(pageNumber, 10) || 1;
+      await renderPage(pNum);
+      scrollToPage(pNum);
 
       setTimeout(() => {
-        // Find the page-box by its data-page attribute, then get its wrapper
-        const targetPageBox = container.querySelector(`.page-box[data-page="${pageNumber}"]`);
+        const targetPageBox = container.querySelector(`.page-box[data-page="${pNum}"]`);
         if (!targetPageBox) return;
         const targetWrapper = targetPageBox.querySelector('.page-wrapper');
         if (!targetWrapper) return;
@@ -429,7 +481,7 @@
           }
         }
         postToParent({ type: 'PASSAGE_READY', passageId });
-      }, 600);
+      }, 200);
     }
 
     // ── postMessage listener ──────────────────────────────────────────────

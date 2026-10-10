@@ -841,12 +841,16 @@ async def _generate_chat_response(
                 passage_id = f"{material_id_str}:{idx}"
                 title = meta.get("title") or meta.get("file_name") or "External Document"
                 
+                p_num = int(meta.get("page_number") or 1)
+                clean_hl = (chunk.get("content") or "").replace("#", "").replace("*", "").strip()
+                hl_sentence = clean_hl.split("\n")[0][:150].strip() if clean_hl else ""
+
                 citation_obj = {
                     "docId": material_id_str,
                     "passageId": passage_id,
-                    "pageNumber": int(meta.get("page_number", 1)),
-                    "highlightText": (chunk.get("content") or "")[:400],
-                    "label": title[:40],
+                    "pageNumber": p_num,
+                    "highlightText": hl_sentence or (chunk.get("content") or "")[:200],
+                    "label": f"{title[:30]} (p.{p_num})" if p_num > 1 else title[:35],
                     "type": meta.get("type", "academic_material"),
                     "source": meta.get("source", "drive"),
                     "course": meta.get("course") or "Personal Drive",

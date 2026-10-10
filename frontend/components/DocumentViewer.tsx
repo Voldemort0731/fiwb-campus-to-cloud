@@ -11,7 +11,7 @@
 import { useEffect, useRef, useCallback } from "react";
 import { useViewerStore, CitationData } from "@/lib/viewer-store";
 import { api } from "@/lib/api";
-import { X, ChevronLeft, RotateCcw, ExternalLink, ArrowLeftRight, Maximize2 } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, RotateCcw, ExternalLink, ArrowLeftRight, Maximize2 } from "lucide-react";
 
 const VIEWER_ORIGIN =
   typeof window !== "undefined" ? window.location.origin : "";
@@ -141,22 +141,23 @@ export default function DocumentViewer() {
 
   // ── Unified Navigation Handler ──
   // Sends the SCROLL_TO_PASSAGE command to the iframe when the doc is ready OR a new citation is clicked.
-  const lastScrolledPassageRef = useRef<string | null>(null);
+  const lastScrolledTargetRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (loadingState !== "ready" || !activePassageId || !isOpen) return;
+    if (loadingState !== "ready" || !isOpen) return;
 
-    // Avoid redundant scrolls for the same passage unless it's a fresh doc load
-    if (activePassageId === lastScrolledPassageRef.current) return;
-    lastScrolledPassageRef.current = activePassageId;
+    const currentTarget = `${activePassageId || ""}:${pageNumber}`;
+    // Avoid redundant scrolls for the same passage and page unless changed
+    if (currentTarget === lastScrolledTargetRef.current) return;
+    lastScrolledTargetRef.current = currentTarget;
 
     if (iframeRef.current?.contentWindow) {
       console.log(`[DocumentViewer] Unified scroll to: ${activePassageId} (Page ${pageNumber})`);
       iframeRef.current.contentWindow.postMessage(
         {
           type: "SCROLL_TO_PASSAGE",
-          passageId: activePassageId,
-          pageNumber: pageNumber,
+          passageId: activePassageId || `p_${pageNumber}`,
+          pageNumber: pageNumber || 1,
           highlightText: pendingCitationRef.current?.highlightText || "",
         },
         VIEWER_ORIGIN
@@ -206,9 +207,10 @@ export default function DocumentViewer() {
         iframeRef.current.onload = () => {
           if (!cancelled) setLoadingState("ready");
         };
+        const targetPage = pageNumber || 1;
         const localViewerUrl = previewUrl.includes("/viewer/viewer.html")
-          ? previewUrl
-          : `/viewer/viewer.html?file=${encodeURIComponent(previewUrl)}#zoom=page-width`;
+          ? (previewUrl.includes("page=") ? previewUrl : `${previewUrl}&page=${targetPage}`)
+          : `/viewer/viewer.html?file=${encodeURIComponent(previewUrl)}&page=${targetPage}#zoom=page-width`;
         console.log("[DocumentViewer] Loading autonomous PDF viewer:", localViewerUrl.substring(0, 100));
         iframeRef.current.src = localViewerUrl;
       }
@@ -311,13 +313,37 @@ export default function DocumentViewer() {
           </button>
         )}
 
-        {/* Page indicator pill - only for controllable local viewer */}
-        <div className="px-3 py-1.5 rounded-xl bg-black/5 border border-black/5 flex items-center gap-2 min-w-[90px] justify-center">
-          <span className="text-[11px] font-bold tracking-tight text-black/70 uppercase">
+        {/* Page navigation controls */}
+        <div className="px-2 py-1 rounded-xl bg-black/5 border border-black/5 flex items-center gap-1 justify-center">
+          {urlType === "local" && (
+            <button
+              onClick={() => {
+                const prev = Math.max(1, (pageNumber || 1) - 1);
+                setPageNumber(prev);
+              }}
+              title="Previous Page"
+              className="p-1 hover:bg-black/10 rounded-lg text-black/50 hover:text-black transition-all"
+            >
+              <ChevronLeft size={14} />
+            </button>
+          )}
+          <span className="text-[11px] font-bold tracking-tight text-black/70 uppercase px-1">
             {loadingState === "loading" && "..."}
-            {loadingState === "ready" && (urlType === "local" ? (pageNumber && `PG. ${pageNumber}`) : "DOC")}
+            {loadingState === "ready" && (urlType === "local" ? (pageNumber ? `PG. ${pageNumber}` : "PG. 1") : "DOC")}
             {loadingState === "error" && "ERROR"}
           </span>
+          {urlType === "local" && (
+            <button
+              onClick={() => {
+                const next = (pageNumber || 1) + 1;
+                setPageNumber(next);
+              }}
+              title="Next Page"
+              className="p-1 hover:bg-black/10 rounded-lg text-black/50 hover:text-black transition-all"
+            >
+              <ChevronRight size={14} />
+            </button>
+          )}
         </div>
 
         <div className="w-[1px] h-4 bg-white/10 mx-1" />
