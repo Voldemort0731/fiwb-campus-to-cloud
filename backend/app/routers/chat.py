@@ -932,16 +932,6 @@ async def _generate_chat_response(
                             thread_rec.title = user_query_for_title[:60] + ("..." if len(user_query_for_title) > 60 else "")
                             thread_rec.updated_at = datetime.now(timezone.utc)
 
-                    # ── 5-Message Profiling Framework Trigger ─────────────────────
-                    total_messages_res = await db_save.execute(
-                        select(func.count(ChatMessage.id)).where(ChatMessage.thread_id == thread_id)
-                    )
-                    msg_count = total_messages_res.scalar() or 0
-                    if msg_count > 0 and msg_count % 5 == 0:
-                        print(f"[Chat] Triggering 5-message User Profiling task for thread {thread_id} (count: {msg_count})")
-                        asyncio.create_task(
-                            _analyze_and_update_user_profile(thread_id, current_user.email)
-                        )
             except Exception as db_err:
                 print(f"[Chat] CRITICAL DB ERROR: {db_err}")
                 logger.error(f"[Chat] CRITICAL: DB save failed: {db_err}")
@@ -958,68 +948,12 @@ async def _generate_chat_response(
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
         except asyncio.CancelledError:
             print("[Chat] CLIENT DISCONNECTED - Stream Cancelled")
-            # We still try to save if not already saved, but Step 4 is usually hit before closure message is handled.
-            # In a true cancellation during Step 3, Step 4 is skipped. 
-            # To fix this, we should move Step 4 into a Shield or Finalizer if needed.
             logger.warning("[Chat] Client disconnected, stream context ending.")
             raise
         finally:
             pass
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
-
-
-async def _analyze_and_update_user_profile(thread_id: int, user_email: str):
-    """
-    5-Message Framework Background Task:
-    After every 5 messages, sends message history + past Supermemory profile to LLM
-    to analyze learning style, cognitive preferences, strengths, gaps, and changes.
-    Saves the LLM response to Supermemory under metadata type: 'user_profile'.
-    """
-    try:
-        from app.services.openai_service import generate_updated_user_profile
-        async with AsyncSessionLocal() as db_prof:
-            res = await db_prof.execute(
-                select(ChatMessage)
-                .where(ChatMessage.thread_id == thread_id)
-                .order_by(ChatMessage.created_at)
-            )
-            msgs = res.scalars().all()
-            history = [{"role": m.role, "content": m.content} for m in msgs]
-
-        if not history:
-            return
-
-        sm = get_ms_client()
-        past_profile_text = ""
-        try:
-            profile_res = await sm.search(
-                query="user learning style learning profile strengths gaps personal context student profile",
-                user_email=user_email,
-                limit=5,
-            )
-            flattened = sm.flatten_v3(profile_res)
-            past_profile_text = "\n\n".join([r.get("content", "") for r in flattened if r.get("content")])
-        except Exception as sm_err:
-            print(f"[Profile Task] Could not fetch past profile from Supermemory: {sm_err}")
-
-        updated_profile = await generate_updated_user_profile(history, past_profile_text)
-
-        if updated_profile:
-            await sm.add_document(
-                content=updated_profile,
-                metadata={
-                    "type": "user_profile",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "thread_id": str(thread_id),
-                    "trigger": "5_message_framework"
-                },
-                user_email=user_email,
-                title="User Learning Profile"
-            )
-            print(f"[Profile Task] Successfully updated user profile in Supermemory for {user_email}")
-    except Exception as e:
-        print(f"[Profile Task] Failed: {e}")
 
 
 async def _synthesize_and_store(thread_id: int, message_id: int, user_msg: str, ai_response: str, email: str):

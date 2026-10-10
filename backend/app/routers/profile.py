@@ -77,13 +77,17 @@ async def get_digital_twin(
     
     profile_list = []
     try:
-        profile_res = await sm.search(
-            query="user learning style learning profile strengths gaps personal context student profile",
-            filters={"AND": [{"key": "user_id", "value": uid}, {"key": "type", "value": "user_profile"}]},
-            limit=5
-        )
-        profiles = sm.flatten_v3(profile_res)
-        profile_list = [r.get("content", "") for r in profiles if r.get("content")]
+        prof_data = await sm.get_profile(user_email=uid)
+        for item in prof_data.get("static", []) + prof_data.get("dynamic", []):
+            mem = item.get("memory") or item.get("content")
+            if mem:
+                profile_list.append(mem)
+        for bucket_items in prof_data.get("buckets", {}).values():
+            if isinstance(bucket_items, list):
+                for item in bucket_items:
+                    mem = item.get("memory") or item.get("content")
+                    if mem:
+                        profile_list.append(mem)
     except Exception as e:
         print(f"[Digital Twin] Error fetching profile from Supermemory: {e}")
 
