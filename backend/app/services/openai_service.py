@@ -118,29 +118,7 @@ Return a beautifully formatted markdown document with these sections:
         logger.error(f"Memory synthesis failed: {e}")
         return None
 
-async def extract_mastery_from_chat(user_message: str, ai_response: str) -> List[Dict]:
-    """SLM Tier: Detects concepts and estimated mastery levels (0.0-1.0)."""
-    system = """Analyze the chat and identify academic concepts discussed. 
-For each concept, estimate the student's mastery based on their questions/answers.
-Return JSON list: [{"concept": "string", "score": float}] where score is 0.0 to 1.0.
-Only return valid JSON."""
-    
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": f"User: {user_message}\nAI: {ai_response}"}
-    ]
-    try:
-        res = await unified_completion(messages, tier="flash", json_mode=True)
-        # Attempt to find list in JSON (might be wrapped in an object)
-        data = json.loads(res["text"])
-        if isinstance(data, list): return data
-        if isinstance(data, dict):
-            for v in data.values():
-                if isinstance(v, list): return v
-        return []
-    except Exception as e:
-        logger.error(f"Mastery extraction failed: {e}")
-        return []
+
 
 
 

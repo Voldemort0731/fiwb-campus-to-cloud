@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from app.models.database import get_db, ChatThread, ChatMessage, User, Material, AsyncSessionLocal
 from app.utils.dependencies import get_current_user
 from app.services.openai_service import (
-    triage_query, contextualize_query, stream_llm_response, extract_mastery_from_chat
+    triage_query, contextualize_query, stream_llm_response
 )
 from app.intelligence.retrieval import RetrievalOrchestrator
 from app.intelligence.prompt_architect import PromptArchitect
@@ -989,27 +989,6 @@ async def _synthesize_and_store(thread_id: int, message_id: int, user_msg: str, 
             },
         )
             
-        # ── Step 2: Extract Mastery ──────────────────────────────────
-        mastery_data = await extract_mastery_from_chat(user_msg, ai_response)
-        if mastery_data:
-            from app.models.database import PerformanceMetric, User
-            async with AsyncSessionLocal() as db_m:
-                user_res = await db_m.execute(select(User).where(User.email == email))
-                user = user_res.scalar_one_or_none()
-                if user:
-                    for m in mastery_data:
-                        concept = m.get("concept")
-                        score = m.get("score")
-                        if concept and score is not None:
-                            metric = PerformanceMetric(
-                                user_id=user.id,
-                                course_id=1, # Default or link to thread course
-                                metric_type="concept_mastery",
-                                value=float(score),
-                                concept=concept
-                            )
-                            db_m.add(metric)
-                    await db_m.commit()
         # ── Check for Viva Completion ──────────────────────────────────
         if "[VIVA_COMPLETE" in ai_response:
             from app.utils.viva_evaluator import process_viva_completion
