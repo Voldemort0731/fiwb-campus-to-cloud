@@ -152,6 +152,7 @@ export default function ChatHome() {
             </div>
           </div>
 
+          <div style={{ display: "flex", justifyContent: "center", gap: 12, marginTop: 28, flexWrap: "wrap" }}>
             <GoogleDrivePicker
               onFilesSelected={async (fileIds) => {
                 setSyncingDrive(true);
