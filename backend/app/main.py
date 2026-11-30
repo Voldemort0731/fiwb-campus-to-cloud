@@ -11,7 +11,7 @@ load_dotenv()
 
 from sqlalchemy import delete, and_, func, select
 from app.models.database import init_db, AsyncSessionLocal, Material
-from app.routers import auth, chat, integrations, profile, mindmap, professor
+from app.routers import auth, chat, integrations, profile, mindmap, professor, career
 
 
 async def _cleanup_stale_link_records():
@@ -101,6 +101,7 @@ app.include_router(integrations.router, prefix="/integrations", tags=["integrati
 app.include_router(profile.router, prefix="/profile", tags=["profile"])
 app.include_router(mindmap.router, tags=["mindmap"])
 app.include_router(professor.router)
+app.include_router(career.router, prefix="/career", tags=["career"])
 
 
 import time

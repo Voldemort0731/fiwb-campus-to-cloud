@@ -87,6 +87,49 @@ export default function StudentProgress() {
           </div>
         </div>
 
+        {/* Career Intelligence Banner */}
+        <div 
+          className="glass" 
+          style={{ 
+            padding: "20px 24px", 
+            marginBottom: 40, 
+            display: "flex", 
+            justifyContent: "space-between", 
+            alignItems: "center",
+            background: "linear-gradient(135deg, rgba(204, 120, 92, 0.08) 0%, rgba(216, 163, 93, 0.12) 100%)",
+            border: "1px solid var(--border-accent)"
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <div style={{ 
+              width: 44, height: 44, borderRadius: 12, 
+              background: "linear-gradient(135deg, var(--accent), var(--accent-2))", 
+              display: "flex", alignItems: "center", justifyContent: "center", color: "white" 
+            }}>
+              <Zap size={22} />
+            </div>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                <span style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>Employability & Career Scout</span>
+                <span style={{ fontSize: 10, padding: "2px 8px", borderRadius: 6, background: "#E1F5EE", color: "#085041", fontWeight: 700 }}>AI MATCHED</span>
+              </div>
+              <p style={{ fontSize: 13, color: "var(--text-secondary)", margin: 0 }}>
+                Autonomous AI agent crawls internships, jobs & upskilling courses mapped directly to your memory competencies.
+              </p>
+            </div>
+          </div>
+          <button 
+            onClick={() => router.push("/career")}
+            className="btn-primary"
+            style={{ 
+              display: "flex", alignItems: "center", gap: 6, padding: "10px 18px", 
+              borderRadius: 10, whiteSpace: "nowrap", flexShrink: 0, fontSize: 13 
+            }}
+          >
+            Explore Opportunities <ChevronRight size={16} />
+          </button>
+        </div>
+
         {/* Mastery Graph Section */}
         <div style={{ marginBottom: 48 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>

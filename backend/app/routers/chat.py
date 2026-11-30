@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func
 from pydantic import BaseModel
-from app.models.database import get_db, ChatThread, ChatMessage, User, Material, AsyncSessionLocal
+from app.models.database import get_db, ChatThread, ChatMessage, User, Material, Opportunity, AsyncSessionLocal
 from app.utils.dependencies import get_current_user
 from app.services.openai_service import (
     triage_query, contextualize_query, stream_llm_response
@@ -278,6 +278,17 @@ async def create_student_assessment(
             if m.course_id:
                 course_id = m.course_id
                 break
+    if not course_id:
+        from app.models.database import Course
+        c_res = await db.execute(select(Course.id).limit(1))
+        c_first = c_res.scalar_one_or_none()
+        if c_first:
+            course_id = c_first
+        else:
+            default_course = Course(id=1, name="General Assessment")
+            db.add(default_course)
+            await db.commit()
+            course_id = 1
 
     config = {
         "difficulty": body.difficulty,
@@ -885,6 +896,58 @@ async def _generate_chat_response(
             if final_citations:
                 yield f"data: {json.dumps({'type': 'citations', 'data': final_citations})}\n\n"
 
+            # ── Fetch Student's Career Opportunities & Skill Gaps ───────────
+            career_context = []
+            try:
+                opp_stmt = (
+                    select(Opportunity)
+                    .where(Opportunity.user_id == current_user.id)
+                    .order_by(Opportunity.relevance_score.desc())
+                    .limit(15)
+                )
+                opp_res = await db.execute(opp_stmt)
+                user_opps = opp_res.scalars().all()
+                for o in user_opps:
+                    skills_req = []
+                    if o.skills_required:
+                        try:
+                            skills_req = json.loads(o.skills_required) if isinstance(o.skills_required, str) else o.skills_required
+                        except Exception:
+                            skills_req = [str(o.skills_required)]
+                    matched_sk = []
+                    if o.matched_skills:
+                        try:
+                            matched_sk = json.loads(o.matched_skills) if isinstance(o.matched_skills, str) else o.matched_skills
+                        except Exception:
+                            matched_sk = []
+                    missing_sk = []
+                    if o.missing_skills:
+                        try:
+                            missing_sk = json.loads(o.missing_skills) if isinstance(o.missing_skills, str) else o.missing_skills
+                        except Exception:
+                            missing_sk = []
+
+                    career_context.append({
+                        "id": o.id,
+                        "title": o.title,
+                        "company": o.company or "Industry Partner",
+                        "type": o.opp_type,
+                        "location": o.location or "Remote / Flexible",
+                        "stipend_or_salary": o.stipend_or_salary or "Competitive",
+                        "relevance_score": round(o.relevance_score * 100, 1),
+                        "skills_required": skills_req,
+                        "matched_skills": matched_sk,
+                        "missing_skills": missing_sk,
+                        "skill_gap_summary": o.skill_gap_summary or "",
+                        "source_url": o.source_url or "",
+                        "is_saved": o.is_saved,
+                        "is_applied": o.is_applied,
+                    })
+                if career_context:
+                    logger.info(f"[Chat] Injected {len(career_context)} career opportunities into prompt for user {current_user.email}")
+            except Exception as e:
+                logger.error(f"[Chat] Error fetching career opportunities for user {current_user.id}: {e}")
+
             # ── Step 2: Build structured messages (Dual Grounding) ──────────
             messages = PromptArchitect.build_messages(
                 user_query=query + viewer_hint,
@@ -901,6 +964,7 @@ async def _generate_chat_response(
                     **(context.get("mastery") or {}),
                     "viva_objective": viva_objective
                 },
+                career_context=career_context,
             )
             
             # ── Step 3: Stream Gemini response ─────────────────────────────

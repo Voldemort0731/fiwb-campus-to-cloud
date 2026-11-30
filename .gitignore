@@ -76,6 +76,23 @@ yarn-error.log*
 *.db-shm
 *.db-wal
 
+# Security & Credentials
+*.pem
+*.key
+*.cert
+*.crt
+credentials.json
+client_secret*.json
+
+# Archives & build packages
+*.tar.gz
+*.zip
+*.tgz
+deploy_package.tar.gz
+infrastructure/aws/lambda_pkg/
+infrastructure/aws/*.zip
+infrastructure/aws/*.pem
+
 # Large Data/Scratch
 scratch/
 /tmp/

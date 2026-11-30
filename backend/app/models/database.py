@@ -221,6 +221,59 @@ class Enrollment(Base):
     course: Mapped["Course"] = relationship("Course", back_populates="enrollments")
 
 
+class Opportunity(Base):
+    __tablename__ = "opportunities"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    company: Mapped[Optional[str]] = mapped_column(String(255))
+    opp_type: Mapped[str] = mapped_column(String(50))  # "job","internship","course","hackathon","scholarship"
+    source_url: Mapped[Optional[str]] = mapped_column(String(1024))
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    skills_required: Mapped[Optional[str]] = mapped_column(Text)  # JSON list
+    location: Mapped[Optional[str]] = mapped_column(String(255))
+    deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    stipend_or_salary: Mapped[Optional[str]] = mapped_column(String(255))
+    relevance_score: Mapped[float] = mapped_column(Float, default=0.0)
+    matched_skills: Mapped[Optional[str]] = mapped_column(Text)   # JSON list
+    missing_skills: Mapped[Optional[str]] = mapped_column(Text)   # JSON list
+    skill_gap_summary: Mapped[Optional[str]] = mapped_column(Text)
+    is_saved: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    agent_run_id: Mapped[Optional[str]] = mapped_column(String(255))  # Bedrock invocation ID
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    user: Mapped["User"] = relationship("User")
+
+
+class GeneratedCV(Base):
+    __tablename__ = "generated_cvs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True)
+    opportunity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("opportunities.id"), nullable=True)
+    target_role: Mapped[str] = mapped_column(String(255))
+    target_company: Mapped[Optional[str]] = mapped_column(String(255))
+    jd_text: Mapped[Optional[str]] = mapped_column(Text)
+    cv_markdown: Mapped[str] = mapped_column(Text)
+    cv_pdf_s3_key: Mapped[Optional[str]] = mapped_column(String(1024))  # S3 path in prod
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    alumni_inspired_by: Mapped[Optional[str]] = mapped_column(Text)  # JSON list of alumni CV IDs used
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    user: Mapped["User"] = relationship("User")
+
+
+class AlumniCV(Base):
+    __tablename__ = "alumni_cvs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    institution_domain: Mapped[str] = mapped_column(String(255))  # e.g. "bits-pilani.ac.in"
+    role_type: Mapped[str] = mapped_column(String(100))  # "data_analyst", "swe", "product_manager"
+    company_tier: Mapped[str] = mapped_column(String(50), default="unknown")  # "startup","mid","bigtech","mnc"
+    outcome: Mapped[str] = mapped_column(String(50), default="unknown")  # "hired","rejected","unknown"
+    cv_text: Mapped[str] = mapped_column(Text)  # full anonymized CV text
+    cv_s3_key: Mapped[Optional[str]] = mapped_column(String(1024))
+    indexed_in_sm: Mapped[bool] = mapped_column(Boolean, default=False)  # pushed to alumni namespace in Supermemory
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -1,0 +1,132 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "FiWbAI Career Agent Tools",
+    "version": "1.0.0",
+    "description": "Tools available to the FiWbAI Career Intelligence Agent"
+  },
+  "paths": {
+    "/search_student_memory": {
+      "post": {
+        "operationId": "search_student_memory",
+        "description": "Search the student's Supermemory namespace for career-relevant data like skills, interests, projects, and goals",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user_email": {"type": "string", "description": "Student's email address (Supermemory namespace identifier)"},
+                  "query": {"type": "string", "description": "Search query to find relevant data in student memory"}
+                },
+                "required": ["user_email", "query"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Search results from student memory", "content": {"application/json": {"schema": {"type": "object"}}}}
+        }
+      }
+    },
+    "/web_search": {
+      "post": {
+        "operationId": "web_search",
+        "description": "Search the web for job listings, internships, hackathons, and courses using SerpAPI",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {"type": "string", "description": "Search query. Use site: operator for specific sites like site:internshala.com"},
+                  "num_results": {"type": "integer", "description": "Number of results to return (1-10)", "default": 5}
+                },
+                "required": ["query"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "List of search results with title, url, snippet"}
+        }
+      }
+    },
+    "/fetch_and_extract": {
+      "post": {
+        "operationId": "fetch_and_extract",
+        "description": "Fetch a URL and extract structured opportunity data (title, company, skills, stipend, deadline)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "url": {"type": "string", "description": "URL of the job/internship/course listing"},
+                  "title": {"type": "string", "description": "Title hint from search results"},
+                  "snippet": {"type": "string", "description": "Snippet from search results for fallback"}
+                },
+                "required": ["url"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Structured opportunity data"}
+        }
+      }
+    },
+    "/score_opportunity": {
+      "post": {
+        "operationId": "score_opportunity",
+        "description": "Score how relevant an opportunity is for a student and identify skill gaps",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "opportunity": {"type": "string", "description": "JSON string of the opportunity data"},
+                  "student_profile": {"type": "string", "description": "JSON string of student profile (skills, interests, projects)"}
+                },
+                "required": ["opportunity", "student_profile"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Scoring result with matched_skills, missing_skills, relevance_score"}
+        }
+      }
+    },
+    "/store_results": {
+      "post": {
+        "operationId": "store_results",
+        "description": "Store scored opportunities into the database via the FastAPI backend",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user_id": {"type": "integer", "description": "Database user ID"},
+                  "opportunities": {"type": "string", "description": "JSON array of scored opportunity objects"},
+                  "agent_run_id": {"type": "string", "description": "Unique identifier for this agent run"}
+                },
+                "required": ["user_id", "opportunities"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Number of opportunities stored"}
+        }
+      }
+    }
+  }
+}

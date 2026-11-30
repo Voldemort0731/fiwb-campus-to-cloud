@@ -1,0 +1,47 @@
+{
+  "family": "fiwb-backend",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/fiwb-ecs-task-role",
+  "containerDefinitions": [
+    {
+      "name": "fiwb-backend",
+      "image": "ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/fiwb-backend:latest",
+      "portMappings": [{"containerPort": 8002, "protocol": "tcp"}],
+      "essential": true,
+      "environment": [
+        {"name": "USE_BEDROCK_AGENT", "value": "true"},
+        {"name": "AWS_REGION", "value": "ap-south-1"},
+        {"name": "FRONTEND_URL", "value": "https://YOUR_AMPLIFY_URL.amplifyapp.com"},
+        {"name": "BACKEND_URL", "value": "https://YOUR_ALB_DNS"}
+      ],
+      "secrets": [
+        {"name": "SUPERMEMORY_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/supermemory_key"},
+        {"name": "OPENAI_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/openai_key"},
+        {"name": "SERPAPI_KEY", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/serpapi_key"},
+        {"name": "GOOGLE_CLIENT_ID", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/google_client_id"},
+        {"name": "GOOGLE_CLIENT_SECRET", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/google_client_secret"},
+        {"name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/database_url"},
+        {"name": "BEDROCK_AGENT_ID", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/bedrock_agent_id"},
+        {"name": "BEDROCK_AGENT_ALIAS_ID", "valueFrom": "arn:aws:secretsmanager:ap-south-1:ACCOUNT_ID:secret:fiwb/bedrock_agent_alias_id"}
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/fiwb-backend",
+          "awslogs-region": "ap-south-1",
+          "awslogs-stream-prefix": "ecs"
+        }
+      },
+      "healthCheck": {
+        "command": ["CMD-SHELL", "curl -f http://localhost:8002/health || exit 1"],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3
+      }
+    }
+  ]
+}

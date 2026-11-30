@@ -26,6 +26,7 @@ class PromptArchitect:
         image_base64: str = None,
         citation_map: Dict = None,
         mastery: Dict = None,
+        career_context: List[Dict] = None,
     ) -> List[Dict]:
         """
         Builds a high-fidelity, multi-message conversation for the Socratic Institutional Mentor.
@@ -104,6 +105,31 @@ class PromptArchitect:
         memory_vault = "\n".join([f"• {m.get('content')}" for m in (memories or [])]) if memories else "Establish prior student context."
         identity_logic = "\n".join([f"• {p.get('content')}" for p in (profile or [])]) if profile else "Analyze learning behavior."
 
+        # 3b. ORCHESTRATE CAREER & EMPLOYABILITY INTELLIGENCE
+        career_blocks = []
+        for opp in (career_context or []):
+            title = opp.get("title", "Opportunity")
+            company = opp.get("company", "Industry Partner")
+            opp_type = str(opp.get("type", "opportunity")).upper()
+            fit = opp.get("relevance_score", 0)
+            req = ", ".join(opp.get("skills_required") or []) or "General competency"
+            matched = ", ".join(opp.get("matched_skills") or []) or "Under evaluation"
+            missing = ", ".join(opp.get("missing_skills") or []) or "None (Full Fit Match)"
+            roadmap = opp.get("skill_gap_summary") or ""
+            link = opp.get("source_url") or ""
+
+            b = f"• [{opp_type}] {title} at {company} (Fit Match: {fit}%)\n"
+            b += f"  - Required Skills: {req}\n"
+            b += f"  - Student Matched: {matched}\n"
+            b += f"  - Missing Skills To Learn: {missing}"
+            if roadmap:
+                b += f"\n  - Skill Gap & Roadmap: {roadmap}"
+            if link:
+                b += f"\n  - Listing URL: {link}"
+            career_blocks.append(b)
+
+        career_vault = "\n\n".join(career_blocks) if career_blocks else "No opportunities crawled yet in Career Dashboard. If student inquires about jobs, internships, or upskilling, direct them to run the autonomous scout in the Career Dashboard (/career)."
+
         # 4. DEFINE SYSTEM PROMPT (Authoritative Directives)
         if query_type == "general_chat":
             SYSTEM_PROMPT = f"""
@@ -116,6 +142,9 @@ You are the student's supportive and empathetic Digital Twin. You use a warm and
 # ACADEMIC / DRIVE CONTEXT:
 {knowledge_base}
 
+# CAREER & EMPLOYABILITY VAULT (SCOUTED OPPORTUNITIES):
+{career_vault}
+
 # COGNITIVE CONTEXT:
 - Learned Identity: {identity_logic}
 - Past Insights: {memory_vault}
@@ -124,6 +153,7 @@ You are the student's supportive and empathetic Digital Twin. You use a warm and
 1. Be empathetic and supportive. 
 2. Reference tasks or events from the workspace if relevant.
 3. If referencing institutional items, use their full titles: Title [Course].
+4. If the student asks about job opportunities, internships, or learning skills for a career, refer to their Career vault and guide their learning.
 
 # VISUAL EXCELLENCE:
 - Use bullet points and **bold** terminology for emphasis.
@@ -170,11 +200,19 @@ You are an elite academic mentor and Socratic tutor.
 # [SECONDARY] ASSISTANT WORKSPACE:
 {assistant_workspace}
 
+# [CAREER & EMPLOYABILITY INTELLIGENCE (SCOUTED OPPORTUNITIES)]:
+{career_vault}
+
 # [DIGITAL TWIN] PERSONALIZED INTELLIGENCE:
 - Student Profile: {identity_logic}
 - Behavioral Memories: {memory_vault}
 - Recent Performance: {mastery.get('recent_metrics', []) if mastery else 'None recorded.'}
 - Concept Mastery: {mastery.get('concept_scores', {}) if mastery else 'None recorded.'}
+
+# CAREER UPSKILLING & EMPLOYABILITY DIRECTIVES:
+1. **Awareness of Scouted Opportunities**: If the student refers to an internship, job, hackathon, company, or role in their dashboard (or asks what they need to qualify for one), directly utilize the Career Intelligence data above.
+2. **Bridging the Skill Gap**: Focus specifically on the student's *missing skills*. Deliver structured Socratic teaching, conceptual clarity, code examples, and practice challenges for those specific missing technologies (e.g., Docker, AWS, React, System Design).
+3. **Application & CV Guidance**: Recommend applying or creating an ATS-tailored CV via the Career & Jobs Dashboard (/career) once they build confidence.
 
 # ADAPTIVE TUTORING DIRECTIVES:
 1. **Prerequisite Gating**: If the student shows gaps in prerequisite concepts (found in concept mastery), prioritize foundational clarification over advanced problem-solving.
